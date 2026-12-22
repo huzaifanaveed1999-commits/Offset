@@ -1,0 +1,311 @@
+import { defineBackground } from 'wxt/utils/define-background';
+import { ChromeStorageRepository } from '@/core/storage/repository';
+import { TrackerEngine } from '@/core/tracker/engine';
+import type { ShowInterruptionPayload } from '@/core/types';
+import { getLocalDateKey } from '@/core/utils/time';
+import type { BackgroundRequest, ContentMessage } from '@/messaging/protocol';
+
+const ALARM_HEARTBEAT = 'offset:heartbeat';
+const ALARM_INTERRUPT = 'offset:interrupt';
+
+export default defineBackground(() => {
+  const storage = new ChromeStorageRepository();
+
+  // Serialize all state-mutating lifecycle events so rapid tab/navigation events
+  // cannot race on chrome.storage.session.
+  let queue: Promise<unknown> = Promise.resolve();
+  function enqueue<T>(fn: () => Promise<T>): Promise<T> {
+    const run = queue.then(fn, fn);
+    queue = run.catch(() => undefined);
+    return run;
+  }
+
+  async function getActiveFocusedTab(): Promise<{
+    tabId: number;
+    windowId: number;
+    url?: string;
+  } | null> {
+    try {
+      const win = await chrome.windows.getLastFocused({ populate: false });
+      if (!win || !win.focused || win.id === undefined) {
+        return null;
+      }
+      const tabs = await chrome.tabs.query({
+        active: true,
+        windowId: win.id,
+      });
+      const tab = tabs[0];
+      if (!tab || tab.id === undefined) return null;
+      return { tabId: tab.id, windowId: win.id, url: tab.url };
+    } catch {
+      return null;
+    }
+  }
+
+  async function showInterruptionInTab(
+    tabId: number,
+    payload: ShowInterruptionPayload
+  ): Promise<boolean> {
+    try {
+      const msg: ContentMessage = { type: 'SHOW_INTERRUPTION', payload };
+      const res = (await chrome.tabs.sendMessage(tabId, msg)) as
+        | { rendered?: boolean }
+        | undefined;
+      return Boolean(res?.rendered);
+    } catch {
+      return false;
+    }
+  }
+
+  async function closeInterruptionInTab(
+    tabId: number,
+    interruptionId: string
+  ): Promise<void> {
+    try {
+      const msg: ContentMessage = {
+        type: 'CLOSE_INTERRUPTION',
+        interruptionId,
+      };
+      await chrome.tabs.sendMessage(tabId, msg);
+    } catch {
+      // Tab may already be closed or navigated to a restricted page.
+    }
+  }
+
+  async function showFallbackNotification(
+    payload: ShowInterruptionPayload
+  ): Promise<void> {
+    try {
+      const mins = Math.max(1, Math.round(payload.elapsedMs / 60000));
+      await chrome.notifications.create(`offset:${payload.interruptionId}`, {
+        type: 'basic',
+        iconUrl: chrome.runtime.getURL('/icon/128.png'),
+        title: `Offset — ${payload.domain}`,
+        message: `You've spent ${mins} min on ${payload.domain}. Still intentional?`,
+      });
+    } catch {
+      // Notifications permission may be blocked at OS level.
+    }
+  }
+
+  async function leaveTab(tabId: number, domain: string): Promise<void> {
+    try {
+      const tab = await chrome.tabs.get(tabId);
+      const windowTabs = await chrome.tabs.query({ windowId: tab.windowId });
+      if (windowTabs.length > 1) {
+        await chrome.tabs.remove(tabId);
+      } else {
+        const exitUrl = chrome.runtime.getURL(
+          `/exit.html?mode=leave&from=${encodeURIComponent(domain)}`
+        );
+        await chrome.tabs.update(tabId, { url: exitUrl });
+      }
+    } catch {
+      // Ignore if user already closed tab.
+    }
+  }
+
+  async function openBreakPage(
+    tabId: number,
+    domain: string,
+    durationSec: number
+  ): Promise<void> {
+    try {
+      const breakUrl = chrome.runtime.getURL(
+        `/exit.html?mode=break&duration=${durationSec}&from=${encodeURIComponent(domain)}`
+      );
+      await chrome.tabs.update(tabId, { url: breakUrl });
+    } catch {
+      // Ignore if user already closed tab.
+    }
+  }
+
+  const engine = new TrackerEngine({
+    storage,
+    clock: { now: () => Date.now() },
+    alarms: {
+      async scheduleInterrupt(whenMs: number) {
+        const target = Math.max(Date.now() + 500, whenMs);
+        await chrome.alarms.create(ALARM_INTERRUPT, { when: target });
+      },
+      async clearInterrupt() {
+        await chrome.alarms.clear(ALARM_INTERRUPT);
+      },
+    },
+    notifier: {
+      showInterruption: showInterruptionInTab,
+      closeInterruption: closeInterruptionInTab,
+      showFallbackNotification,
+      leaveTab,
+      openBreakPage,
+    },
+    tabInspector: {
+      getActiveFocusedTab,
+      async getIdleState(thresholdSec: number) {
+        return chrome.idle.queryState(Math.max(15, thresholdSec));
+      },
+    },
+    onIdleThresholdChanged(thresholdSec: number) {
+      chrome.idle.setDetectionInterval(Math.max(15, thresholdSec));
+    },
+  });
+
+  function ensureHeartbeatAlarm(): void {
+    chrome.alarms.get(ALARM_HEARTBEAT, (existing) => {
+      if (!existing) {
+        chrome.alarms.create(ALARM_HEARTBEAT, { periodInMinutes: 1 });
+      }
+    });
+  }
+
+  // Register ALL listeners synchronously per MV3 requirements.
+  chrome.runtime.onInstalled.addListener(() => {
+    ensureHeartbeatAlarm();
+    void enqueue(async () => {
+      await engine.onBrowserStartup();
+    });
+  });
+
+  chrome.runtime.onStartup.addListener(() => {
+    ensureHeartbeatAlarm();
+    void enqueue(async () => {
+      await engine.onBrowserStartup();
+    });
+  });
+
+  chrome.tabs.onActivated.addListener((activeInfo) => {
+    void enqueue(async () => {
+      const win = await chrome.windows
+        .get(activeInfo.windowId)
+        .catch(() => null);
+      if (!win || !win.focused) return;
+      const tab = await chrome.tabs.get(activeInfo.tabId).catch(() => null);
+      if (!tab || tab.id === undefined) return;
+      await engine.syncActiveTab({
+        tabId: tab.id,
+        windowId: activeInfo.windowId,
+        url: tab.url,
+        focused: true,
+      });
+    });
+  });
+
+  chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+    if (!changeInfo.url) return;
+    void enqueue(async () => {
+      if (!tab.active) return;
+      const win = await chrome.windows.get(tab.windowId).catch(() => null);
+      if (!win || !win.focused) return;
+      await engine.syncActiveTab({
+        tabId,
+        windowId: tab.windowId,
+        url: changeInfo.url,
+        focused: true,
+      });
+    });
+  });
+
+  chrome.tabs.onRemoved.addListener((tabId) => {
+    void enqueue(async () => {
+      await engine.onTabRemoved(tabId);
+    });
+  });
+
+  chrome.windows.onFocusChanged.addListener((windowId) => {
+    void enqueue(async () => {
+      if (windowId === chrome.windows.WINDOW_ID_NONE) {
+        await engine.onWindowFocusChanged(false);
+      } else {
+        await engine.onWindowFocusChanged(true);
+      }
+    });
+  });
+
+  chrome.idle.onStateChanged.addListener((newState) => {
+    void enqueue(async () => {
+      await engine.onIdleStateChanged(newState);
+    });
+  });
+
+  chrome.webNavigation.onHistoryStateUpdated.addListener((details) => {
+    if (details.frameId !== 0) return;
+    void enqueue(async () => {
+      const tab = await chrome.tabs.get(details.tabId).catch(() => null);
+      if (!tab || !tab.active) return;
+      const win = await chrome.windows.get(tab.windowId).catch(() => null);
+      if (!win || !win.focused) return;
+      await engine.syncActiveTab({
+        tabId: details.tabId,
+        windowId: tab.windowId,
+        url: details.url,
+        focused: true,
+      });
+    });
+  });
+
+  chrome.alarms.onAlarm.addListener((alarm) => {
+    if (alarm.name === ALARM_INTERRUPT) {
+      void enqueue(async () => {
+        await engine.onInterruptAlarm();
+      });
+    } else if (alarm.name === ALARM_HEARTBEAT) {
+      void enqueue(async () => {
+        await engine.onHeartbeat();
+      });
+    }
+  });
+
+  chrome.runtime.onMessage.addListener(
+    (message: BackgroundRequest, _sender, sendResponse) => {
+      if (!message || typeof message !== 'object' || !('type' in message)) {
+        return false;
+      }
+
+      const handle = async () => {
+        switch (message.type) {
+          case 'GET_LIVE_STATE':
+            return engine.getLiveState();
+          case 'GET_TODAY_STATS':
+            return storage.getTodayStats(getLocalDateKey(Date.now()));
+          case 'SET_ACTIVE_MODE':
+            await engine.setActiveMode(message.modeId);
+            return { ok: true as const };
+          case 'PAUSE_MONITORING':
+            return engine.pauseMonitoring(message.durationMs);
+          case 'RESUME_MONITORING':
+            await engine.resumeMonitoring();
+            return { ok: true as const };
+          case 'ADD_TEMP_EXCEPTION': {
+            const exception = await engine.addTempException(
+              message.domain,
+              message.durationMs,
+              message.reason
+            );
+            return { exception };
+          }
+          case 'RULES_UPDATED':
+            await engine.onRulesUpdated();
+            return { ok: true as const };
+          case 'INTERRUPTION_ACTION':
+            return engine.handleInterruptionAction({
+              interruptionId: message.interruptionId,
+              action: message.action,
+              intentTag: message.intentTag,
+              customDurationSec: message.customDurationSec,
+            });
+        }
+      };
+
+      void enqueue(handle)
+        .then((res) => sendResponse(res))
+        .catch((err) => {
+          console.error('[Offset SW] Error handling message:', message.type, err);
+          sendResponse({ ok: false });
+        });
+
+      return true;
+    }
+  );
+
+  ensureHeartbeatAlarm();
+});

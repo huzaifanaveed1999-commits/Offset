@@ -1,0 +1,355 @@
+import { useEffect, useRef, useState } from 'react';
+import type {
+  InterruptionAction,
+  ShowInterruptionPayload,
+} from '@/core/types';
+import { formatHumanDuration } from '@/core/utils/time';
+
+interface InterruptionOverlayProps {
+  payload: ShowInterruptionPayload;
+  onAction: (
+    action: InterruptionAction,
+    opts?: { intentTag?: string; customDurationSec?: number }
+  ) => void;
+}
+
+const INTENT_OPTIONS = ['Quick lookup', 'Learning', 'Taking a break'] as const;
+
+function BreathingRing({ progress }: { progress: number }) {
+  const radius = 7;
+  const circumference = 2 * Math.PI * radius;
+  const offset = circumference * (1 - Math.max(0, Math.min(1, progress)));
+  return (
+    <svg className="offset-ring" viewBox="0 0 18 18" aria-hidden="true">
+      <circle className="offset-ring-track" cx="9" cy="9" r={radius} />
+      <circle
+        className="offset-ring-fill"
+        cx="9"
+        cy="9"
+        r={radius}
+        strokeDasharray={circumference}
+        strokeDashoffset={offset}
+      />
+    </svg>
+  );
+}
+
+export function InterruptionOverlay({
+  payload,
+  onAction,
+}: InterruptionOverlayProps) {
+  const leaveBtnRef = useRef<HTMLButtonElement | null>(null);
+  const [selectedIntent, setSelectedIntent] = useState<string | undefined>(
+    undefined
+  );
+
+  // Breathing delay gates the Continue action on Stage 2 (modal) and the
+  // Intentional override on Stage 3 (veil) to interrupt autopilot clicks.
+  const delaySec =
+    payload.stage === 'modal'
+      ? Math.max(0, payload.breathingDelaySec)
+      : payload.stage === 'veil'
+        ? Math.max(3, payload.breathingDelaySec + 2)
+        : 0;
+
+  const [elapsedDelayMs, setElapsedDelayMs] = useState(0);
+  const unlocked = delaySec === 0 || elapsedDelayMs >= delaySec * 1000;
+  const remainingSec = Math.max(
+    0,
+    Math.ceil((delaySec * 1000 - elapsedDelayMs) / 1000)
+  );
+  const progress = delaySec === 0 ? 1 : Math.min(1, elapsedDelayMs / (delaySec * 1000));
+
+  useEffect(() => {
+    leaveBtnRef.current?.focus({ preventScroll: true });
+  }, [payload.interruptionId]);
+
+  useEffect(() => {
+    if (delaySec === 0) return;
+    const start = Date.now();
+    const timer = window.setInterval(() => {
+      const next = Date.now() - start;
+      setElapsedDelayMs(next);
+      if (next >= delaySec * 1000) {
+        window.clearInterval(timer);
+      }
+    }, 80);
+    return () => window.clearInterval(timer);
+  }, [delaySec, payload.interruptionId]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && payload.stage === 'floating') {
+        event.preventDefault();
+        onAction('continue');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [payload.stage, onAction]);
+
+  const elapsedLabel = formatHumanDuration(payload.elapsedMs);
+  const limitLabel = formatHumanDuration(payload.limitMs);
+  const snoozeMinutes = Math.max(1, Math.round(payload.snoozeDurationSec / 60));
+  const checkInNumber = payload.snoozeCount + 1;
+  const maxCheckIns = Math.max(checkInNumber, payload.maxSnoozes + 1);
+
+  if (payload.stage === 'floating') {
+    return (
+      <div
+        className="offset-floating-wrap"
+        role="dialog"
+        aria-label={`Offset check-in for ${payload.domain}`}
+      >
+        <div className="offset-card offset-card--floating">
+          <div
+            className="offset-glow"
+            style={{ background: payload.modeColor }}
+          />
+          <div className="offset-brand-row">
+            <div className="offset-brand-left">
+              <span className="offset-logo-mark" aria-hidden="true" />
+              <span className="offset-brand-name">Offset</span>
+            </div>
+            <span className="offset-badge">
+              <span
+                className="offset-badge-dot"
+                style={{ background: payload.modeColor }}
+              />
+              {payload.modeName}
+            </span>
+          </div>
+
+          <h2 className="offset-title-sm">
+            <span className="offset-mono">{elapsedLabel}</span> on{' '}
+            <span className="offset-domain-pill">{payload.domain}</span>
+            {payload.urlPattern && (
+              <span className="offset-pattern">{payload.urlPattern}</span>
+            )}
+          </h2>
+          <p className="offset-subtitle">
+            Limit reached ({limitLabel}). Still intentional?
+          </p>
+
+          <div className="offset-actions-row">
+            <button
+              ref={leaveBtnRef}
+              type="button"
+              className="offset-btn offset-btn--primary offset-btn--sm"
+              onClick={() => onAction('leave')}
+            >
+              Leave
+            </button>
+            <button
+              type="button"
+              className="offset-btn offset-btn--secondary offset-btn--sm"
+              onClick={() => onAction('continue')}
+            >
+              +{snoozeMinutes}m
+            </button>
+            <button
+              type="button"
+              className="offset-btn offset-btn--secondary offset-btn--sm"
+              onClick={() => onAction('break', { customDurationSec: 300 })}
+            >
+              Break 5m
+            </button>
+          </div>
+
+          <div className="offset-links-row">
+            <button
+              type="button"
+              className="offset-link-btn"
+              onClick={() =>
+                onAction('intentional', {
+                  intentTag: 'Intentional session',
+                  customDurationSec: 1800,
+                })
+              }
+            >
+              I&apos;m using this intentionally (+30m)
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (payload.stage === 'modal') {
+    return (
+      <div
+        className="offset-backdrop offset-backdrop--modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Offset intentional pause for ${payload.domain}`}
+      >
+        <div className="offset-card offset-card--modal">
+          <div
+            className="offset-glow"
+            style={{ background: payload.modeColor }}
+          />
+          <div className="offset-brand-row">
+            <div className="offset-brand-left">
+              <span className="offset-logo-mark" aria-hidden="true" />
+              <span className="offset-brand-name">Offset</span>
+            </div>
+            <span className="offset-badge">
+              Check-in {checkInNumber} of {maxCheckIns}
+            </span>
+          </div>
+
+          <h2 className="offset-title-md">
+            Was this still intentional on{' '}
+            <span className="offset-domain-pill">{payload.domain}</span>?
+          </h2>
+          <p className="offset-subtitle">
+            Take one slow breath before choosing your next step.
+          </p>
+
+          <div className="offset-stat-strip">
+            <div className="offset-stat-box">
+              <div className="offset-stat-label">Time Spent</div>
+              <div className="offset-stat-value">{elapsedLabel}</div>
+            </div>
+            <div className="offset-stat-box">
+              <div className="offset-stat-label">Configured Limit</div>
+              <div className="offset-stat-value">{limitLabel}</div>
+            </div>
+          </div>
+
+          <div className="offset-intent-section">
+            <div className="offset-intent-label">
+              Optional: what brought you here?
+            </div>
+            <div className="offset-intent-pills">
+              {INTENT_OPTIONS.map((opt) => (
+                <button
+                  key={opt}
+                  type="button"
+                  className={`offset-chip ${
+                    selectedIntent === opt ? 'offset-chip--selected' : ''
+                  }`}
+                  onClick={() =>
+                    setSelectedIntent((prev) => (prev === opt ? undefined : opt))
+                  }
+                >
+                  {opt}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="offset-actions-stack">
+            <button
+              ref={leaveBtnRef}
+              type="button"
+              className="offset-btn offset-btn--primary offset-btn--full"
+              onClick={() => onAction('leave', { intentTag: selectedIntent })}
+            >
+              Leave {payload.domain}
+            </button>
+            <button
+              type="button"
+              disabled={!unlocked}
+              className="offset-btn offset-btn--secondary offset-btn--full"
+              onClick={() =>
+                onAction('continue', { intentTag: selectedIntent })
+              }
+            >
+              {!unlocked && <BreathingRing progress={progress} />}
+              {unlocked
+                ? `Continue for ${snoozeMinutes} min`
+                : `Pause… continue unlocks in ${remainingSec}s`}
+            </button>
+          </div>
+
+          <div className="offset-links-row">
+            <button
+              type="button"
+              className="offset-link-btn"
+              onClick={() =>
+                onAction('break', {
+                  intentTag: selectedIntent,
+                  customDurationSec: 300,
+                })
+              }
+            >
+              Take a 5-min break
+            </button>
+            <button
+              type="button"
+              className="offset-link-btn"
+              disabled={!unlocked}
+              onClick={() =>
+                onAction('intentional', {
+                  intentTag: selectedIntent ?? 'Intentional session',
+                  customDurationSec: 1800,
+                })
+              }
+            >
+              Intentional session (+30m)
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Stage 3: Full-page frosted veil
+  return (
+    <div
+      className="offset-backdrop offset-backdrop--veil"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Offset pause veil for ${payload.domain}`}
+    >
+      <div className="offset-veil-inner">
+        <div className="offset-veil-emblem" aria-hidden="true">
+          <span className="offset-veil-dot" />
+        </div>
+        <h2 className="offset-title-lg">
+          You&apos;ve spent{' '}
+          <span className="offset-mono">{elapsedLabel}</span> on{' '}
+          {payload.domain}
+        </h2>
+        <p className="offset-subtitle offset-subtitle--center">
+          You reached {checkInNumber} check-ins on this visit. Ready to step
+          away and reset?
+        </p>
+
+        <div className="offset-actions-center">
+          <button
+            ref={leaveBtnRef}
+            type="button"
+            className="offset-btn offset-btn--primary offset-btn--full"
+            onClick={() => onAction('leave')}
+          >
+            Leave &amp; Close Tab
+          </button>
+          <button
+            type="button"
+            className="offset-btn offset-btn--secondary offset-btn--full"
+            onClick={() => onAction('break', { customDurationSec: 300 })}
+          >
+            Take a 5-minute break
+          </button>
+          <button
+            type="button"
+            disabled={!unlocked}
+            className="offset-link-btn"
+            onClick={() =>
+              onAction('intentional', {
+                intentTag: 'Extended intentional override',
+                customDurationSec: 900,
+              })
+            }
+          >
+            {unlocked
+              ? "I'm using this intentionally (grant 15m)"
+              : `Intentional override unlocks in ${remainingSec}s…`}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

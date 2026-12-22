@@ -1,0 +1,974 @@
+import { createInitialTrackingState } from '../defaults';
+import {
+  parseTrackableUrl,
+  resolveEffectiveRule,
+} from '../rules/matcher';
+import type { StorageRepository } from '../storage/repository';
+import type {
+  ActiveTrackingState,
+  ConfigBundle,
+  InterruptionActionPayload,
+  LiveStateResponse,
+  OverlayStage,
+  ShowInterruptionPayload,
+  TempException,
+  UsageSession,
+} from '../types';
+import { getLocalDateKey } from '../utils/time';
+
+export interface ActiveTabSnapshot {
+  tabId: number;
+  windowId: number;
+  url?: string;
+}
+
+export interface TrackerDeps {
+  storage: StorageRepository;
+  clock: { now(): number };
+  alarms: {
+    scheduleInterrupt(whenMs: number): Promise<void>;
+    clearInterrupt(): Promise<void>;
+  };
+  notifier: {
+    showInterruption(
+      tabId: number,
+      payload: ShowInterruptionPayload
+    ): Promise<boolean>;
+    closeInterruption(tabId: number, interruptionId: string): Promise<void>;
+    showFallbackNotification(payload: ShowInterruptionPayload): Promise<void>;
+    leaveTab(tabId: number, domain: string): Promise<void>;
+    openBreakPage(
+      tabId: number,
+      domain: string,
+      durationSec: number
+    ): Promise<void>;
+  };
+  tabInspector: {
+    getActiveFocusedTab(): Promise<ActiveTabSnapshot | null>;
+    getIdleState(thresholdSec: number): Promise<'active' | 'idle' | 'locked'>;
+  };
+  onIdleThresholdChanged?: (thresholdSec: number) => Promise<void> | void;
+  idGenerator?: () => string;
+}
+
+function makeId(gen?: () => string): string {
+  if (gen) return gen();
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `id_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function getActiveMode(config: ConfigBundle) {
+  return (
+    config.modes.find((m) => m.id === config.settings.activeModeId) ??
+    config.modes.find((m) => m.isDefault) ?? {
+      id: 'normal',
+      name: 'Normal',
+      description: '',
+      color: '#1ED760',
+      globalIntervalMultiplier: 1.0,
+      isDefault: true,
+      isSystem: true,
+    }
+  );
+}
+
+/**
+ * Pure, deterministic, timestamp-anchored MV3 tracking engine.
+ * Holds zero mutable session state in memory; every operation rehydrates
+ * from StorageRepository so MV3 service worker suspension never loses timers.
+ */
+export class TrackerEngine {
+  private readonly deps: TrackerDeps;
+
+  constructor(deps: TrackerDeps) {
+    this.deps = deps;
+  }
+
+  private getMaxAllowedDeltaMs(config: ConfigBundle): number {
+    return (config.settings.idleThresholdSec + 60) * 1000;
+  }
+
+  private async upsertSessionFromState(
+    state: ActiveTrackingState,
+    modeId: string,
+    endTime: number | null
+  ): Promise<void> {
+    if (!state.sessionId || !state.domain || state.sessionStartedAt === null) {
+      return;
+    }
+    const session: UsageSession = {
+      id: state.sessionId,
+      dateKey: getLocalDateKey(state.sessionStartedAt),
+      domain: state.domain,
+      categoryId: state.categoryId ?? 'neutral',
+      modeId,
+      ruleId: state.ruleId,
+      startTime: state.sessionStartedAt,
+      endTime,
+      lastCheckpointAt: endTime ?? state.lastCheckpointAt ?? state.sessionStartedAt,
+      activeDurationMs: state.accumulatedMs,
+      interruptionCount: state.snoozeCount + (state.activeInterruptionId ? 1 : 0),
+    };
+    await this.deps.storage.upsertUsageSession(session);
+  }
+
+  private async flushCurrentDelta(
+    state: ActiveTrackingState,
+    config: ConfigBundle,
+    now: number,
+    options?: {
+      closeSession?: boolean;
+      overrideEndTime?: number;
+      allowScheduledInterrupt?: boolean;
+    }
+  ): Promise<{ sleepDetected: boolean }> {
+    if (state.status !== 'tracking' || state.lastCheckpointAt === null) {
+      return { sleepDetected: false };
+    }
+
+    const effectiveNow = options?.overrideEndTime ?? now;
+    const rawDelta = Math.max(0, effectiveNow - state.lastCheckpointAt);
+    const baseMaxAllowed = this.getMaxAllowedDeltaMs(config);
+    const scheduledSpanAllowed =
+      options?.allowScheduledInterrupt &&
+      state.nextInterruptAt !== null &&
+      effectiveNow <= state.nextInterruptAt + 60_000
+        ? Math.max(baseMaxAllowed, state.nextInterruptAt - state.lastCheckpointAt + 60_000)
+        : baseMaxAllowed;
+
+    // Sleep/crash guard: never credit massive gaps when laptop slept or process froze.
+    if (rawDelta > scheduledSpanAllowed) {
+      const closedAt = state.lastCheckpointAt;
+      await this.upsertSessionFromState(
+        state,
+        config.settings.activeModeId,
+        closedAt
+      );
+      state.sessionId = null;
+      state.sessionStartedAt = null;
+      state.accumulatedMs = 0;
+      state.lastCheckpointAt = now;
+      state.activeInterruptionId = null;
+      state.activeInterruptionStage = null;
+      state.nextInterruptAt = null;
+      return { sleepDetected: true };
+    }
+
+    state.accumulatedMs += rawDelta;
+    state.lastCheckpointAt = effectiveNow;
+
+    const endTime = options?.closeSession ? effectiveNow : null;
+    await this.upsertSessionFromState(
+      state,
+      config.settings.activeModeId,
+      endTime
+    );
+
+    if (options?.closeSession) {
+      state.sessionId = null;
+      state.sessionStartedAt = null;
+      state.lastCheckpointAt = null;
+    }
+
+    return { sleepDetected: false };
+  }
+
+  private async clearOpenInterruption(state: ActiveTrackingState): Promise<void> {
+    if (state.activeInterruptionId && state.tabId !== null) {
+      const oldId = state.activeInterruptionId;
+      const oldTab = state.tabId;
+      state.activeInterruptionId = null;
+      state.activeInterruptionStage = null;
+      await this.deps.notifier.closeInterruption(oldTab, oldId);
+    } else {
+      state.activeInterruptionId = null;
+      state.activeInterruptionStage = null;
+    }
+  }
+
+  private resetActiveFields(
+    state: ActiveTrackingState,
+    status: ActiveTrackingState['status']
+  ): void {
+    state.status = status;
+    state.tabId = null;
+    state.windowId = null;
+    state.url = null;
+    state.domain = null;
+    state.ruleId = null;
+    state.matchedPattern = null;
+    state.categoryId = null;
+    state.sessionId = null;
+    state.sessionStartedAt = null;
+    state.lastCheckpointAt = null;
+    state.accumulatedMs = 0;
+    state.nextInterruptAt = null;
+    state.effectiveIntervalSec = null;
+    state.snoozeCount = 0;
+    state.activeInterruptionId = null;
+    state.activeInterruptionStage = null;
+  }
+
+  private computeOverlayStage(
+    style: NonNullable<ReturnType<typeof resolveEffectiveRule>>['effectiveStyle'],
+    snoozeCount: number,
+    maxSnoozes: number
+  ): OverlayStage | 'notification' {
+    if (style === 'notification') return 'notification';
+    if (style === 'floating' || style === 'modal' || style === 'veil') {
+      return style;
+    }
+    // Escalating Friction Ladder
+    if (maxSnoozes <= 0 || snoozeCount >= maxSnoozes) return 'veil';
+    if (snoozeCount === 0) return 'floating';
+    return 'modal';
+  }
+
+  async onBrowserStartup(): Promise<void> {
+    await this.deps.storage.ensureInitialized();
+    const config = await this.deps.storage.getConfig();
+    await this.deps.storage.closeOrphanSessions(this.deps.clock.now());
+    if (this.deps.onIdleThresholdChanged) {
+      await this.deps.onIdleThresholdChanged(config.settings.idleThresholdSec);
+    }
+    const activeTab = await this.deps.tabInspector.getActiveFocusedTab();
+    if (activeTab) {
+      await this.syncActiveTab({ ...activeTab, focused: true });
+    } else {
+      await this.deps.storage.saveTrackingState(createInitialTrackingState());
+      await this.deps.alarms.clearInterrupt();
+    }
+  }
+
+  async syncActiveTab(context: {
+    tabId: number;
+    windowId: number;
+    url?: string;
+    focused: boolean;
+  }): Promise<void> {
+    await this.deps.storage.ensureInitialized();
+    const now = this.deps.clock.now();
+    const [config, state] = await Promise.all([
+      this.deps.storage.getConfig(),
+      this.deps.storage.getTrackingState(),
+    ]);
+
+    // Check pause window
+    if (state.pauseUntil !== null && state.pauseUntil > now) {
+      if (state.status === 'tracking') {
+        await this.flushCurrentDelta(state, config, now, { closeSession: true });
+        await this.clearOpenInterruption(state);
+      }
+      this.resetActiveFields(state, 'paused');
+      await this.deps.alarms.clearInterrupt();
+      await this.deps.storage.saveTrackingState(state);
+      return;
+    } else if (state.pauseUntil !== null && state.pauseUntil <= now) {
+      state.pauseUntil = null;
+    }
+
+    if (!context.focused) {
+      if (state.status === 'tracking') {
+        await this.flushCurrentDelta(state, config, now, { closeSession: true });
+      }
+      await this.clearOpenInterruption(state);
+      state.status = 'unfocused';
+      state.nextInterruptAt = null;
+      await this.deps.alarms.clearInterrupt();
+      await this.deps.storage.saveTrackingState(state);
+      return;
+    }
+
+    const parsed = parseTrackableUrl(context.url);
+    if (!parsed) {
+      if (state.status === 'tracking') {
+        await this.flushCurrentDelta(state, config, now, { closeSession: true });
+      }
+      await this.clearOpenInterruption(state);
+      this.resetActiveFields(state, 'unfocused');
+      await this.deps.alarms.clearInterrupt();
+      await this.deps.storage.saveTrackingState(state);
+      return;
+    }
+
+    const resolved = resolveEffectiveRule({
+      url: parsed.fullUrl,
+      rules: config.rules,
+      modes: config.modes,
+      overrides: config.modeOverrides,
+      exceptions: config.tempExceptions,
+      settings: config.settings,
+      now,
+    });
+
+    if (!resolved) {
+      await this.deps.alarms.clearInterrupt();
+      return;
+    }
+
+    const nextRuleId = resolved.rule?.id ?? null;
+    const isSameContext =
+      state.status === 'tracking' &&
+      state.sessionId !== null &&
+      state.domain === parsed.hostname &&
+      state.ruleId === nextRuleId;
+
+    if (isSameContext) {
+      const { sleepDetected } = await this.flushCurrentDelta(state, config, now);
+      if (state.tabId !== null && state.tabId !== context.tabId && state.activeInterruptionId) {
+        await this.clearOpenInterruption(state);
+      }
+
+      state.tabId = context.tabId;
+      state.windowId = context.windowId;
+      state.url = parsed.fullUrl;
+      state.categoryId = resolved.categoryId;
+      state.matchedPattern = resolved.matchedPattern;
+      state.effectiveIntervalSec = resolved.shouldInterrupt
+        ? resolved.effectiveIntervalSec
+        : null;
+
+      if (sleepDetected) {
+        state.sessionId = makeId(this.deps.idGenerator);
+        state.sessionStartedAt = now;
+        state.lastCheckpointAt = now;
+        state.accumulatedMs = 0;
+        state.snoozeCount = 0;
+        await this.upsertSessionFromState(state, config.settings.activeModeId, null);
+      }
+
+      if (resolved.shouldInterrupt && resolved.effectiveIntervalSec !== null) {
+        if (state.activeInterruptionId === null) {
+          if (sleepDetected || state.nextInterruptAt === null) {
+            const remainingMs = Math.max(
+              0,
+              resolved.effectiveIntervalSec * 1000 - state.accumulatedMs
+            );
+            state.nextInterruptAt = now + remainingMs;
+            await this.deps.alarms.scheduleInterrupt(state.nextInterruptAt);
+          } else {
+            await this.deps.alarms.scheduleInterrupt(state.nextInterruptAt);
+          }
+        }
+      } else {
+        state.nextInterruptAt = null;
+        await this.clearOpenInterruption(state);
+        await this.deps.alarms.clearInterrupt();
+      }
+
+      await this.deps.storage.saveTrackingState(state);
+      return;
+    }
+
+    // Domain or matched rule changed (including SPA transitions like Watch -> Shorts).
+    if (state.status === 'tracking') {
+      await this.flushCurrentDelta(state, config, now, { closeSession: true });
+    }
+    await this.clearOpenInterruption(state);
+
+    state.status = 'tracking';
+    state.tabId = context.tabId;
+    state.windowId = context.windowId;
+    state.url = parsed.fullUrl;
+    state.domain = parsed.hostname;
+    state.ruleId = nextRuleId;
+    state.matchedPattern = resolved.matchedPattern;
+    state.categoryId = resolved.categoryId;
+    state.sessionId = makeId(this.deps.idGenerator);
+    state.sessionStartedAt = now;
+    state.lastCheckpointAt = now;
+    state.accumulatedMs = 0;
+    state.snoozeCount = 0;
+    state.activeInterruptionId = null;
+    state.activeInterruptionStage = null;
+    state.effectiveIntervalSec = resolved.shouldInterrupt
+      ? resolved.effectiveIntervalSec
+      : null;
+
+    if (resolved.shouldInterrupt && resolved.effectiveIntervalSec !== null) {
+      state.nextInterruptAt = now + resolved.effectiveIntervalSec * 1000;
+      await this.deps.alarms.scheduleInterrupt(state.nextInterruptAt);
+    } else {
+      state.nextInterruptAt = null;
+      await this.deps.alarms.clearInterrupt();
+    }
+
+    await this.upsertSessionFromState(state, config.settings.activeModeId, null);
+    await this.deps.storage.saveTrackingState(state);
+  }
+
+  async onTabRemoved(tabId: number): Promise<void> {
+    const now = this.deps.clock.now();
+    const [config, state] = await Promise.all([
+      this.deps.storage.getConfig(),
+      this.deps.storage.getTrackingState(),
+    ]);
+
+    if (state.tabId !== tabId) return;
+
+    if (state.status === 'tracking') {
+      await this.flushCurrentDelta(state, config, now, { closeSession: true });
+    }
+    this.resetActiveFields(state, 'unfocused');
+    await this.deps.alarms.clearInterrupt();
+    await this.deps.storage.saveTrackingState(state);
+  }
+
+  async onWindowFocusChanged(focused: boolean): Promise<void> {
+    const now = this.deps.clock.now();
+    const [config, state] = await Promise.all([
+      this.deps.storage.getConfig(),
+      this.deps.storage.getTrackingState(),
+    ]);
+
+    if (!focused) {
+      if (state.status === 'tracking') {
+        await this.flushCurrentDelta(state, config, now, { closeSession: true });
+      }
+      await this.clearOpenInterruption(state);
+      this.resetActiveFields(state, 'unfocused');
+      await this.deps.alarms.clearInterrupt();
+      await this.deps.storage.saveTrackingState(state);
+      return;
+    }
+
+    const activeTab = await this.deps.tabInspector.getActiveFocusedTab();
+    if (activeTab) {
+      await this.syncActiveTab({ ...activeTab, focused: true });
+    }
+  }
+
+  async onIdleStateChanged(
+    idleState: 'active' | 'idle' | 'locked'
+  ): Promise<void> {
+    const now = this.deps.clock.now();
+    const [config, state] = await Promise.all([
+      this.deps.storage.getConfig(),
+      this.deps.storage.getTrackingState(),
+    ]);
+
+    if (idleState === 'idle' || idleState === 'locked') {
+      if (state.status === 'tracking' && state.lastCheckpointAt !== null) {
+        // Subtract idle detection window so idle time isn't credited as active usage.
+        const idleWindowMs = config.settings.idleThresholdSec * 1000;
+        const effectiveEndTime = Math.max(
+          state.lastCheckpointAt,
+          now - idleWindowMs
+        );
+        await this.flushCurrentDelta(state, config, now, {
+          closeSession: true,
+          overrideEndTime: effectiveEndTime,
+        });
+      }
+      await this.clearOpenInterruption(state);
+      this.resetActiveFields(state, 'idle');
+      await this.deps.alarms.clearInterrupt();
+      await this.deps.storage.saveTrackingState(state);
+      return;
+    }
+
+    const activeTab = await this.deps.tabInspector.getActiveFocusedTab();
+    if (activeTab) {
+      await this.syncActiveTab({ ...activeTab, focused: true });
+    }
+  }
+
+  async onInterruptAlarm(): Promise<void> {
+    await this.deps.storage.ensureInitialized();
+    const now = this.deps.clock.now();
+    const [config, state] = await Promise.all([
+      this.deps.storage.getConfig(),
+      this.deps.storage.getTrackingState(),
+    ]);
+
+    if (
+      state.status !== 'tracking' ||
+      state.tabId === null ||
+      !state.url ||
+      !state.domain
+    ) {
+      return;
+    }
+
+    if (state.pauseUntil !== null && state.pauseUntil > now) {
+      await this.deps.alarms.clearInterrupt();
+      return;
+    }
+
+    // Deduplication: never stack a second interruption while one is already open.
+    if (state.activeInterruptionId !== null) {
+      return;
+    }
+
+    // Guard against missed blur/tab-switch events.
+    const liveTab = await this.deps.tabInspector.getActiveFocusedTab();
+    if (!liveTab || liveTab.tabId !== state.tabId) {
+      if (liveTab) {
+        await this.syncActiveTab({ ...liveTab, focused: true });
+      } else {
+        await this.onWindowFocusChanged(false);
+      }
+      return;
+    }
+
+    // Guard against missed idle transitions.
+    const idleState = await this.deps.tabInspector.getIdleState(
+      config.settings.idleThresholdSec
+    );
+    if (idleState !== 'active') {
+      await this.onIdleStateChanged(idleState);
+      return;
+    }
+
+    const { sleepDetected } = await this.flushCurrentDelta(state, config, now, {
+      allowScheduledInterrupt: true,
+    });
+    const resolved = resolveEffectiveRule({
+      url: state.url,
+      rules: config.rules,
+      modes: config.modes,
+      overrides: config.modeOverrides,
+      exceptions: config.tempExceptions,
+      settings: config.settings,
+      now,
+    });
+
+    if (
+      !resolved ||
+      !resolved.shouldInterrupt ||
+      resolved.effectiveIntervalSec === null
+    ) {
+      state.nextInterruptAt = null;
+      await this.deps.alarms.clearInterrupt();
+      await this.deps.storage.saveTrackingState(state);
+      return;
+    }
+
+    if (sleepDetected) {
+      state.sessionId = makeId(this.deps.idGenerator);
+      state.sessionStartedAt = now;
+      state.lastCheckpointAt = now;
+      state.accumulatedMs = 0;
+      state.snoozeCount = 0;
+      state.nextInterruptAt = now + resolved.effectiveIntervalSec * 1000;
+      await this.upsertSessionFromState(state, config.settings.activeModeId, null);
+      await this.deps.alarms.scheduleInterrupt(state.nextInterruptAt);
+      await this.deps.storage.saveTrackingState(state);
+      return;
+    }
+
+    const limitMs = resolved.effectiveIntervalSec * 1000;
+    const dueByTimestamp =
+      state.nextInterruptAt !== null && now >= state.nextInterruptAt - 1000;
+    const dueByDuration =
+      state.snoozeCount === 0 && state.accumulatedMs >= limitMs;
+
+    if (!dueByTimestamp && !dueByDuration) {
+      const rescheduleAt = state.nextInterruptAt ?? now + (limitMs - state.accumulatedMs);
+      await this.deps.alarms.scheduleInterrupt(rescheduleAt);
+      await this.deps.storage.saveTrackingState(state);
+      return;
+    }
+
+    const stage = this.computeOverlayStage(
+      resolved.effectiveStyle,
+      state.snoozeCount,
+      resolved.effectiveMaxSnoozes
+    );
+    const activeMode = getActiveMode(config);
+    const interruptionId = makeId(this.deps.idGenerator);
+
+    state.activeInterruptionId = interruptionId;
+    state.activeInterruptionStage = stage;
+    await this.upsertSessionFromState(state, config.settings.activeModeId, null);
+    await this.deps.storage.saveTrackingState(state);
+
+    const payload: ShowInterruptionPayload = {
+      interruptionId,
+      domain: state.domain,
+      urlPattern: resolved.matchedPattern,
+      elapsedMs: state.accumulatedMs,
+      limitMs,
+      stage: stage === 'notification' ? 'floating' : stage,
+      snoozeCount: state.snoozeCount,
+      maxSnoozes: resolved.effectiveMaxSnoozes,
+      snoozeDurationSec: resolved.effectiveSnoozeDurationSec,
+      breathingDelaySec: config.settings.breathingDelaySec,
+      modeName: activeMode.name,
+      modeColor: activeMode.color,
+    };
+
+    if (stage === 'notification') {
+      await this.deps.notifier.showFallbackNotification(payload);
+      // Clear immediately after non-blocking system notification so future snooze checks work.
+      state.activeInterruptionId = null;
+      state.activeInterruptionStage = null;
+      state.snoozeCount += 1;
+      state.nextInterruptAt = now + resolved.effectiveSnoozeDurationSec * 1000;
+      await this.deps.alarms.scheduleInterrupt(state.nextInterruptAt);
+      await this.deps.storage.saveTrackingState(state);
+      return;
+    }
+
+    const rendered = await this.deps.notifier.showInterruption(
+      state.tabId,
+      payload
+    );
+    if (!rendered) {
+      await this.deps.notifier.showFallbackNotification(payload);
+    }
+  }
+
+  async handleInterruptionAction(
+    req: InterruptionActionPayload
+  ): Promise<{ ok: boolean }> {
+    const now = this.deps.clock.now();
+    const [config, state] = await Promise.all([
+      this.deps.storage.getConfig(),
+      this.deps.storage.getTrackingState(),
+    ]);
+
+    if (
+      !state.activeInterruptionId ||
+      state.activeInterruptionId !== req.interruptionId
+    ) {
+      return { ok: false };
+    }
+
+    const tabId = state.tabId;
+    const domain = state.domain ?? 'unknown';
+    const sessionId = state.sessionId ?? makeId(this.deps.idGenerator);
+    const styleShown = state.activeInterruptionStage ?? 'floating';
+    const snoozeIndex = state.snoozeCount;
+
+    await this.flushCurrentDelta(state, config, now);
+
+    const resolved = state.url
+      ? resolveEffectiveRule({
+          url: state.url,
+          rules: config.rules,
+          modes: config.modes,
+          overrides: config.modeOverrides,
+          exceptions: config.tempExceptions,
+          settings: config.settings,
+          now,
+        })
+      : null;
+
+    await this.deps.storage.recordInterruptionEvent({
+      id: makeId(this.deps.idGenerator),
+      dateKey: getLocalDateKey(now),
+      sessionId,
+      domain,
+      modeId: config.settings.activeModeId,
+      timestamp: now,
+      snoozeIndex,
+      styleShown,
+      action: req.action,
+      intentTag: req.intentTag,
+      sessionDurationMs: state.accumulatedMs,
+    });
+
+    state.activeInterruptionId = null;
+    state.activeInterruptionStage = null;
+
+    if (req.action === 'leave') {
+      await this.upsertSessionFromState(state, config.settings.activeModeId, now);
+      this.resetActiveFields(state, 'unfocused');
+      await this.deps.alarms.clearInterrupt();
+      await this.deps.storage.saveTrackingState(state);
+      if (tabId !== null) {
+        await this.deps.notifier.leaveTab(tabId, domain);
+      }
+      return { ok: true };
+    }
+
+    if (req.action === 'break') {
+      const durationSec = req.customDurationSec ?? 300;
+      await this.upsertSessionFromState(state, config.settings.activeModeId, now);
+      this.resetActiveFields(state, 'unfocused');
+      await this.deps.alarms.clearInterrupt();
+      await this.deps.storage.saveTrackingState(state);
+      if (tabId !== null) {
+        await this.deps.notifier.openBreakPage(tabId, domain, durationSec);
+      }
+      return { ok: true };
+    }
+
+    if (req.action === 'continue') {
+      const snoozeSec =
+        req.customDurationSec ??
+        resolved?.effectiveSnoozeDurationSec ??
+        config.settings.defaultSnoozeDurationSec;
+      state.snoozeCount += 1;
+      state.nextInterruptAt = now + Math.max(5, snoozeSec) * 1000;
+      await this.upsertSessionFromState(state, config.settings.activeModeId, null);
+      await this.deps.alarms.scheduleInterrupt(state.nextInterruptAt);
+      await this.deps.storage.saveTrackingState(state);
+      return { ok: true };
+    }
+
+    if (req.action === 'intentional') {
+      const durationMs = (req.customDurationSec ?? 1800) * 1000;
+      const pruned = config.tempExceptions.filter((e) => e.expiresAt > now);
+      const exception: TempException = {
+        id: makeId(this.deps.idGenerator),
+        domain,
+        reason: req.intentTag ?? 'Intentional session',
+        expiresAt: now + durationMs,
+        createdAt: now,
+      };
+      pruned.push(exception);
+      await this.deps.storage.saveTempExceptions(pruned);
+      state.nextInterruptAt = null;
+      state.effectiveIntervalSec = null;
+      await this.upsertSessionFromState(state, config.settings.activeModeId, null);
+      await this.deps.alarms.clearInterrupt();
+      await this.deps.storage.saveTrackingState(state);
+      return { ok: true };
+    }
+
+    // dismissed_nav fallback
+    state.nextInterruptAt = null;
+    await this.deps.alarms.clearInterrupt();
+    await this.deps.storage.saveTrackingState(state);
+    return { ok: true };
+  }
+
+  async onHeartbeat(): Promise<void> {
+    await this.deps.storage.ensureInitialized();
+    const now = this.deps.clock.now();
+    const [config, state] = await Promise.all([
+      this.deps.storage.getConfig(),
+      this.deps.storage.getTrackingState(),
+    ]);
+
+    // Prune expired temporary exceptions.
+    const activeExceptions = config.tempExceptions.filter(
+      (e) => e.expiresAt > now
+    );
+    if (activeExceptions.length !== config.tempExceptions.length) {
+      await this.deps.storage.saveTempExceptions(activeExceptions);
+    }
+
+    // Resume after temporary pause finishes.
+    if (
+      state.status === 'paused' &&
+      state.pauseUntil !== null &&
+      now >= state.pauseUntil
+    ) {
+      state.pauseUntil = null;
+      await this.deps.storage.saveTrackingState(state);
+      const activeTab = await this.deps.tabInspector.getActiveFocusedTab();
+      if (activeTab) {
+        await this.syncActiveTab({ ...activeTab, focused: true });
+      }
+      return;
+    }
+
+    if (state.status === 'tracking') {
+      await this.flushCurrentDelta(state, config, now);
+      await this.deps.storage.saveTrackingState(state);
+
+      if (
+        state.nextInterruptAt !== null &&
+        now >= state.nextInterruptAt &&
+        state.activeInterruptionId === null
+      ) {
+        await this.onInterruptAlarm();
+      }
+    }
+  }
+
+  async pauseMonitoring(durationMs: number): Promise<{ pauseUntil: number }> {
+    const now = this.deps.clock.now();
+    const [config, state] = await Promise.all([
+      this.deps.storage.getConfig(),
+      this.deps.storage.getTrackingState(),
+    ]);
+
+    if (state.status === 'tracking') {
+      await this.flushCurrentDelta(state, config, now, { closeSession: true });
+    }
+    await this.clearOpenInterruption(state);
+    const pauseUntil = now + Math.max(1000, durationMs);
+    this.resetActiveFields(state, 'paused');
+    state.pauseUntil = pauseUntil;
+    await this.deps.alarms.clearInterrupt();
+    await this.deps.storage.saveTrackingState(state);
+    return { pauseUntil };
+  }
+
+  async resumeMonitoring(): Promise<void> {
+    const state = await this.deps.storage.getTrackingState();
+    state.pauseUntil = null;
+    state.status = 'unfocused';
+    await this.deps.storage.saveTrackingState(state);
+    const activeTab = await this.deps.tabInspector.getActiveFocusedTab();
+    if (activeTab) {
+      await this.syncActiveTab({ ...activeTab, focused: true });
+    }
+  }
+
+  async setActiveMode(modeId: string): Promise<void> {
+    const config = await this.deps.storage.getConfig();
+    if (!config.modes.some((m) => m.id === modeId)) return;
+    await this.deps.storage.saveSettings({
+      ...config.settings,
+      activeModeId: modeId,
+    });
+    await this.onRulesUpdated();
+  }
+
+  async addTempException(
+    domain: string,
+    durationMs: number,
+    reason?: string
+  ): Promise<TempException> {
+    const now = this.deps.clock.now();
+    const config = await this.deps.storage.getConfig();
+    const exception: TempException = {
+      id: makeId(this.deps.idGenerator),
+      domain: domain.toLowerCase().replace(/^www\./, ''),
+      reason,
+      expiresAt: now + Math.max(1000, durationMs),
+      createdAt: now,
+    };
+    const next = [
+      ...config.tempExceptions.filter((e) => e.expiresAt > now),
+      exception,
+    ];
+    await this.deps.storage.saveTempExceptions(next);
+    await this.onRulesUpdated();
+    return exception;
+  }
+
+  async onRulesUpdated(): Promise<void> {
+    const now = this.deps.clock.now();
+    const [config, state] = await Promise.all([
+      this.deps.storage.getConfig(),
+      this.deps.storage.getTrackingState(),
+    ]);
+
+    if (this.deps.onIdleThresholdChanged) {
+      await this.deps.onIdleThresholdChanged(config.settings.idleThresholdSec);
+    }
+
+    if (state.status === 'paused' && state.pauseUntil && state.pauseUntil > now) {
+      return;
+    }
+
+    const activeTab = await this.deps.tabInspector.getActiveFocusedTab();
+    if (!activeTab) {
+      return;
+    }
+
+    const parsed = parseTrackableUrl(activeTab.url);
+    if (!parsed) {
+      await this.syncActiveTab({ ...activeTab, focused: true });
+      return;
+    }
+
+    const resolved = resolveEffectiveRule({
+      url: parsed.fullUrl,
+      rules: config.rules,
+      modes: config.modes,
+      overrides: config.modeOverrides,
+      exceptions: config.tempExceptions,
+      settings: config.settings,
+      now,
+    });
+
+    if (!resolved) return;
+
+    const nextRuleId = resolved.rule?.id ?? null;
+    const isSameSession =
+      state.status === 'tracking' &&
+      state.tabId === activeTab.tabId &&
+      state.domain === parsed.hostname &&
+      state.ruleId === nextRuleId;
+
+    if (isSameSession) {
+      await this.flushCurrentDelta(state, config, now);
+      state.categoryId = resolved.categoryId;
+      state.matchedPattern = resolved.matchedPattern;
+      state.effectiveIntervalSec = resolved.shouldInterrupt
+        ? resolved.effectiveIntervalSec
+        : null;
+
+      if (resolved.shouldInterrupt && resolved.effectiveIntervalSec !== null) {
+        const remainingMs = Math.max(
+          0,
+          resolved.effectiveIntervalSec * 1000 - state.accumulatedMs
+        );
+        state.nextInterruptAt = now + remainingMs;
+        await this.deps.alarms.scheduleInterrupt(state.nextInterruptAt);
+      } else {
+        state.nextInterruptAt = null;
+        await this.clearOpenInterruption(state);
+        await this.deps.alarms.clearInterrupt();
+      }
+      await this.deps.storage.saveTrackingState(state);
+      return;
+    }
+
+    await this.syncActiveTab({ ...activeTab, focused: true });
+  }
+
+  async getLiveState(): Promise<LiveStateResponse> {
+    await this.deps.storage.ensureInitialized();
+    const now = this.deps.clock.now();
+    const [config, state] = await Promise.all([
+      this.deps.storage.getConfig(),
+      this.deps.storage.getTrackingState(),
+    ]);
+
+    const activeMode = getActiveMode(config);
+    const resolved = state.url
+      ? resolveEffectiveRule({
+          url: state.url,
+          rules: config.rules,
+          modes: config.modes,
+          overrides: config.modeOverrides,
+          exceptions: config.tempExceptions,
+          settings: config.settings,
+          now,
+        })
+      : null;
+
+    const liveExtra =
+      state.status === 'tracking' &&
+      state.domain &&
+      state.lastCheckpointAt !== null
+        ? {
+            domain: state.domain,
+            categoryId: state.categoryId ?? 'neutral',
+            ms: Math.max(
+              0,
+              Math.min(
+                this.getMaxAllowedDeltaMs(config),
+                now - state.lastCheckpointAt
+              )
+            ),
+          }
+        : undefined;
+
+    const todayStats = await this.deps.storage.getTodayStats(
+      getLocalDateKey(now),
+      liveExtra
+    );
+
+    return {
+      state,
+      activeMode,
+      activeRule: resolved?.rule ?? null,
+      activeException: resolved?.suppressedByException ?? null,
+      settings: config.settings,
+      categories: config.categories,
+      modes: config.modes,
+      todayStats,
+    };
+  }
+}
