@@ -2,13 +2,22 @@ import { useMemo, useState } from 'react';
 import {
   Activity,
   ArrowUpRight,
+  ChevronDown,
+  ChevronRight,
   Clock,
+  Download,
+  Lightbulb,
   LogOut,
+  Mic,
   RefreshCw,
   ShieldCheck,
   Sparkles,
 } from 'lucide-react';
-import type { OverviewSnapshot } from '@/core/analytics/rollups';
+import {
+  formatWeeklyDigestMarkdown,
+  type OverviewSnapshot,
+  type StrategyTip,
+} from '@/core/analytics/rollups';
 import type { Category, DailySummary, FocusMode } from '@/core/types';
 import {
   formatHumanDuration,
@@ -33,8 +42,16 @@ const SERIES_COLORS = {
   distracting: '#EF4444',
 } as const;
 
+const SUB_LABELS: Record<string, string> = {
+  voice: 'Voice Call',
+  text: 'Text / Channels',
+  '/shorts/*': 'YouTube Shorts',
+  '/watch': 'YouTube Watch',
+  general: 'Browsing',
+};
+
 function pickAxisMaxMs(maxValueMs: number): number {
-  const minMs = 15 * 60 * 1000; // 15m floor so empty charts stay clean
+  const minMs = 15 * 60 * 1000;
   if (maxValueMs <= minMs) return minMs;
   const minutes = maxValueMs / 60_000;
   const step =
@@ -65,7 +82,6 @@ function SevenDayChart({
   );
   const axisMaxMs = pickAxisMaxMs(maxTotalMs);
   const hasAnyData = maxTotalMs > 0;
-
   const yTicks = [1, 0.75, 0.5, 0.25, 0];
   const hoveredDay = hoveredKey
     ? series.find((d) => d.dateKey === hoveredKey) ?? null
@@ -106,7 +122,6 @@ function SevenDayChart({
         </div>
       </div>
 
-      {/* Hover Detail Strip */}
       <div className="min-h-[28px] mb-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
         {hoveredDay ? (
           <>
@@ -143,32 +158,22 @@ function SevenDayChart({
         )}
       </div>
 
-      {/* Stacked Bar Chart */}
       <div className="relative flex gap-3 h-[210px]">
-        {/* Y-Axis */}
         <div className="w-12 shrink-0 flex flex-col justify-between pb-7 text-right text-[10px] text-[#727272] tabular-nums select-none">
           {yTicks.map((fraction) => (
             <span key={fraction}>
-              {fraction === 0
-                ? '0'
-                : formatHumanDuration(axisMaxMs * fraction)}
+              {fraction === 0 ? '0' : formatHumanDuration(axisMaxMs * fraction)}
             </span>
           ))}
         </div>
 
-        {/* Plot Area */}
         <div className="relative flex-1 flex flex-col">
-          {/* Gridlines */}
           <div className="pointer-events-none absolute inset-x-0 top-0 bottom-7 flex flex-col justify-between">
             {yTicks.map((fraction) => (
-              <div
-                key={fraction}
-                className="w-full border-t border-white/[0.06]"
-              />
+              <div key={fraction} className="w-full border-t border-white/[0.06]" />
             ))}
           </div>
 
-          {/* Bars */}
           <div className="relative z-10 flex-1 grid grid-cols-7 gap-2 sm:gap-4 items-end pb-7">
             {series.map((day) => {
               const isToday = day.dateKey === todayKey;
@@ -228,7 +233,6 @@ function SevenDayChart({
                     )}
                   </div>
 
-                  {/* X-Axis Label */}
                   <div className="absolute -bottom-7 inset-x-0 text-center leading-tight">
                     <div
                       className={`text-[11px] font-semibold ${
@@ -251,6 +255,112 @@ function SevenDayChart({
   );
 }
 
+function PeakDriftHoursCard({ hourlyDriftMs }: { hourlyDriftMs: number[] }) {
+  const maxMs = Math.max(0, ...hourlyDriftMs);
+  const peakHour = maxMs > 0 ? hourlyDriftMs.indexOf(maxMs) : -1;
+
+  return (
+    <div className="rounded-2xl bg-[#181818] border border-white/[0.07] p-6">
+      <div className="flex flex-wrap items-start justify-between gap-2 mb-4">
+        <div>
+          <h2 className="text-base font-bold text-white">Peak Drift Hours</h2>
+          <p className="text-xs text-[#b3b3b3] mt-0.5">
+            When distracting sessions start across the last 7 days.
+          </p>
+        </div>
+        {peakHour >= 0 && (
+          <span className="rounded-full bg-[#EF4444]/15 border border-[#EF4444]/30 px-2.5 py-1 text-[11px] font-semibold text-[#FCA5A5] tabular-nums">
+            Peak {String(peakHour).padStart(2, '0')}:00
+          </span>
+        )}
+      </div>
+
+      {maxMs === 0 ? (
+        <div className="rounded-xl bg-[#121212] border border-white/[0.05] px-4 py-8 text-center text-xs text-[#727272]">
+          No distracting sessions logged in the last 7 days.
+        </div>
+      ) : (
+        <div className="space-y-2">
+          <div className="h-24 grid grid-cols-24 gap-1 items-end">
+            {hourlyDriftMs.map((ms, hour) => {
+              const pct = maxMs > 0 ? Math.round((ms / maxMs) * 100) : 0;
+              const isPeak = hour === peakHour && ms > 0;
+              return (
+                <div
+                  key={hour}
+                  title={`${String(hour).padStart(2, '0')}:00 — ${formatHumanDuration(ms)}`}
+                  className="h-full flex items-end"
+                >
+                  <div
+                    className={`w-full rounded-t-xs transition-all duration-300 ${
+                      ms === 0
+                        ? 'bg-white/[0.05] h-[2px]'
+                        : isPeak
+                          ? 'bg-[#EF4444]'
+                          : 'bg-[#FB7185]/70'
+                    }`}
+                    style={ms > 0 ? { height: `${Math.max(8, pct)}%` } : undefined}
+                  />
+                </div>
+              );
+            })}
+          </div>
+          <div className="flex justify-between text-[10px] text-[#727272] tabular-nums">
+            <span>00:00</span>
+            <span>06:00</span>
+            <span>12:00</span>
+            <span>18:00</span>
+            <span>23:00</span>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function StrategyTipsCard({ tips }: { tips: StrategyTip[] }) {
+  const toneStyles: Record<StrategyTip['tone'], string> = {
+    warning: 'border-[#F59E0B]/30 bg-[#F59E0B]/[0.06]',
+    insight: 'border-[#38BDF8]/30 bg-[#38BDF8]/[0.06]',
+    positive: 'border-[#1ED760]/30 bg-[#1ED760]/[0.06]',
+  };
+
+  return (
+    <div className="rounded-2xl bg-[#181818] border border-white/[0.07] p-6">
+      <div className="flex items-center gap-2 mb-1">
+        <Lightbulb className="w-4 h-4 text-[#1ED760]" />
+        <h2 className="text-base font-bold text-white">Strategy Tips</h2>
+      </div>
+      <p className="text-xs text-[#b3b3b3] mb-4">
+        Local feedback from your last 7 days to help tune your rules.
+      </p>
+
+      {tips.length === 0 ? (
+        <div className="rounded-xl bg-[#121212] border border-white/[0.05] px-4 py-8 text-center text-xs text-[#727272]">
+          Keep browsing for a few sessions and Offset will surface personalized
+          rule-tuning suggestions here.
+        </div>
+      ) : (
+        <ul className="space-y-2.5">
+          {tips.map((tip) => (
+            <li
+              key={tip.id}
+              className={`rounded-xl border p-3.5 ${toneStyles[tip.tone]}`}
+            >
+              <div className="text-xs font-bold text-white mb-0.5">
+                {tip.title}
+              </div>
+              <p className="text-[11px] text-[#d4d4d4] leading-relaxed">
+                {tip.detail}
+              </p>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 export function OverviewTab({
   snapshot,
   categories,
@@ -260,6 +370,7 @@ export function OverviewTab({
   onOpenRules,
 }: OverviewTabProps) {
   const [range, setRange] = useState<RangeMode>('7d');
+  const [expandedDomain, setExpandedDomain] = useState<string | null>(null);
 
   const categoryMap = useMemo(
     () => new Map(categories.map((c) => [c.id, c])),
@@ -276,23 +387,19 @@ export function OverviewTab({
     range === 'today' ? snapshot?.todayOutcomes : snapshot?.weekOutcomes;
 
   const maxDomainMs = useMemo(
-    () => Math.max(1, ...topDomains.map((d) => d.activeMs)),
+    () =>
+      Math.max(
+        1,
+        ...topDomains.map((d) => d.activeMs + (d.voiceMs ?? 0))
+      ),
     [topDomains]
   );
 
   const modeColor = activeMode?.color ?? '#1ED760';
 
   const outcomeRows = [
-    {
-      label: 'Left site',
-      count: outcomes?.exitsCount ?? 0,
-      color: '#1ED760',
-    },
-    {
-      label: 'Took a break',
-      count: outcomes?.breaksCount ?? 0,
-      color: '#38BDF8',
-    },
+    { label: 'Left site', count: outcomes?.exitsCount ?? 0, color: '#1ED760' },
+    { label: 'Took a break', count: outcomes?.breaksCount ?? 0, color: '#38BDF8' },
     {
       label: 'Snoozed / continued',
       count: outcomes?.continuesCount ?? 0,
@@ -309,6 +416,24 @@ export function OverviewTab({
     outcomeRows.reduce((sum, r) => sum + r.count, 0)
   );
 
+  const intentEntries = useMemo(
+    () =>
+      Object.entries(snapshot?.intentBreakdown ?? {}).sort((a, b) => b[1] - a[1]),
+    [snapshot?.intentBreakdown]
+  );
+
+  const handleExportDigest = () => {
+    if (!snapshot) return;
+    const md = formatWeeklyDigestMarkdown(snapshot);
+    const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `offset-weekly-digest-${snapshot.todayKey}.md`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   return (
     <>
       <header className="flex flex-wrap items-end justify-between gap-4 mb-8">
@@ -324,11 +449,12 @@ export function OverviewTab({
           </div>
           <h1 className="text-3xl font-extrabold tracking-tight">Overview</h1>
           <p className="text-sm text-[#b3b3b3] mt-1">
-            Daily rollups and 7-day trends calculated locally inside IndexedDB.
+            Daily rollups, Discord voice time, drift hours, and local strategy
+            feedback.
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <div
             className="inline-flex rounded-full bg-[#181818] border border-white/[0.08] p-1"
             role="tablist"
@@ -364,6 +490,16 @@ export function OverviewTab({
 
           <button
             type="button"
+            onClick={handleExportDigest}
+            disabled={!snapshot}
+            className="inline-flex items-center gap-1.5 rounded-full bg-[#181818] hover:bg-[#242424] border border-white/[0.08] px-3.5 py-2 text-xs font-semibold text-white transition cursor-pointer disabled:opacity-40"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Export .md</span>
+          </button>
+
+          <button
+            type="button"
             onClick={onRefresh}
             aria-label="Refresh overview data"
             className="inline-flex items-center justify-center w-9 h-9 rounded-full bg-[#181818] hover:bg-[#242424] border border-white/[0.08] text-[#b3b3b3] hover:text-white transition cursor-pointer"
@@ -384,8 +520,9 @@ export function OverviewTab({
             {formatHumanDuration(totals?.totalActiveMs ?? 0)}
           </div>
           <div className="text-[11px] text-[#727272] mt-1.5 tabular-nums">
-            {range === 'today' ? 'Today' : 'Last 7 days'} ·{' '}
-            {formatHumanDuration(totals?.distractingMs ?? 0)} distracting
+            {(totals?.totalVoiceMs ?? 0) > 0
+              ? `+ ${formatHumanDuration(totals!.totalVoiceMs)} Discord voice`
+              : `${range === 'today' ? 'Today' : 'Last 7 days'} · ${formatHumanDuration(totals?.distractingMs ?? 0)} distracting`}
           </div>
         </div>
 
@@ -439,16 +576,14 @@ export function OverviewTab({
       </section>
 
       {/* Top Websites + Check-in Outcomes */}
-      <section className="grid grid-cols-1 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)] gap-4">
-        {/* Top Websites */}
+      <section className="grid grid-cols-1 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)] gap-4 mb-6">
         <div className="rounded-2xl bg-[#181818] border border-white/[0.07] p-6">
           <div className="flex items-center justify-between gap-3 mb-5">
             <div>
               <h2 className="text-base font-bold text-white">Top Websites</h2>
               <p className="text-xs text-[#b3b3b3] mt-0.5">
-                {range === 'today'
-                  ? 'Ranked by active time today.'
-                  : 'Ranked by active time over the last 7 days.'}
+                Click a row to inspect sub-activity (Voice vs. Text, Shorts vs.
+                Watch) and streaks.
               </p>
             </div>
             <button
@@ -477,55 +612,123 @@ export function OverviewTab({
               {topDomains.map((entry, idx) => {
                 const cat = categoryMap.get(entry.categoryId);
                 const color = cat?.color ?? '#A1A1AA';
+                const combinedMs = entry.activeMs + (entry.voiceMs ?? 0);
                 const widthPct = Math.max(
                   3,
-                  Math.round((entry.activeMs / maxDomainMs) * 100)
+                  Math.round((combinedMs / maxDomainMs) * 100)
+                );
+                const isExpanded = expandedDomain === entry.domain;
+                const subEntries = Object.entries(entry.subBreakdown ?? {}).sort(
+                  (a, b) => b[1] - a[1]
                 );
 
                 return (
                   <li key={entry.domain} className="space-y-1.5">
-                    <div className="flex items-center justify-between gap-3 text-sm">
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <span className="w-5 text-[11px] font-bold text-[#727272] tabular-nums shrink-0">
-                          {idx + 1}
-                        </span>
-                        <span
-                          className="w-2 h-2 rounded-full shrink-0"
-                          style={{ backgroundColor: color }}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedDomain(isExpanded ? null : entry.domain)
+                      }
+                      className="w-full text-left cursor-pointer group"
+                    >
+                      <div className="flex items-center justify-between gap-3 text-sm mb-1.5">
+                        <div className="flex items-center gap-2 min-w-0">
+                          {isExpanded ? (
+                            <ChevronDown className="w-3.5 h-3.5 text-[#727272] shrink-0" />
+                          ) : (
+                            <ChevronRight className="w-3.5 h-3.5 text-[#727272] shrink-0" />
+                          )}
+                          <span className="w-4 text-[11px] font-bold text-[#727272] tabular-nums shrink-0">
+                            {idx + 1}
+                          </span>
+                          <span
+                            className="w-2 h-2 rounded-full shrink-0"
+                            style={{ backgroundColor: color }}
+                          />
+                          <span className="font-semibold text-white truncate group-hover:text-[#1ED760] transition">
+                            {entry.domain}
+                          </span>
+                          {(entry.voiceMs ?? 0) > 0 && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-[#6366F1]/20 border border-[#6366F1]/40 px-2 py-0.5 text-[10px] font-semibold text-[#C7D2FE] shrink-0 tabular-nums">
+                              <Mic className="w-2.5 h-2.5" />
+                              {formatHumanDuration(entry.voiceMs!)}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-3 shrink-0 tabular-nums">
+                          {entry.interruptions > 0 && (
+                            <span className="hidden sm:inline text-[11px] text-[#727272]">
+                              {entry.interruptions} check-in
+                              {entry.interruptions === 1 ? '' : 's'}
+                              {entry.exits > 0 ? ` · ${entry.exits} left` : ''}
+                            </span>
+                          )}
+                          <span className="font-bold text-white text-xs min-w-[48px] text-right">
+                            {formatHumanDuration(entry.activeMs)}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="h-1.5 w-full rounded-full bg-white/[0.06] overflow-hidden pl-10">
+                        <div
+                          className="h-full rounded-full transition-all duration-300"
+                          style={{
+                            width: `${widthPct}%`,
+                            backgroundColor: color,
+                          }}
                         />
-                        <span className="font-semibold text-white truncate">
-                          {entry.domain}
-                        </span>
-                        {cat && (
-                          <span className="hidden sm:inline text-[11px] text-[#727272] shrink-0">
-                            {cat.name}
+                      </div>
+                    </button>
+
+                    {isExpanded && (
+                      <div className="ml-10 mt-2 rounded-xl bg-[#121212] border border-white/[0.06] p-3 text-xs space-y-2">
+                        <div className="flex flex-wrap gap-x-5 gap-y-1 text-[#b3b3b3] tabular-nums">
+                          <span>
+                            Visits:{' '}
+                            <strong className="text-white">
+                              {entry.visitCount ?? 0}
+                            </strong>
                           </span>
+                          <span>
+                            Longest streak:{' '}
+                            <strong className="text-white">
+                              {formatHumanDuration(entry.longestSessionMs ?? 0)}
+                            </strong>
+                          </span>
+                          <span>
+                            Check-ins:{' '}
+                            <strong className="text-white">
+                              {entry.interruptions}
+                            </strong>
+                          </span>
+                          <span>
+                            Left:{' '}
+                            <strong className="text-[#1ED760]">
+                              {entry.exits}
+                            </strong>
+                          </span>
+                        </div>
+
+                        {subEntries.length > 0 && (
+                          <div className="flex flex-wrap gap-2 pt-1.5 border-t border-white/[0.06]">
+                            {subEntries.map(([key, ms]) => (
+                              <span
+                                key={key}
+                                className="inline-flex items-center gap-1.5 rounded-full bg-white/[0.06] px-2.5 py-1 text-[11px] tabular-nums"
+                              >
+                                <span className="text-[#b3b3b3]">
+                                  {SUB_LABELS[key] ?? key}
+                                </span>
+                                <span className="font-bold text-white">
+                                  {formatHumanDuration(ms)}
+                                </span>
+                              </span>
+                            ))}
+                          </div>
                         )}
                       </div>
-
-                      <div className="flex items-center gap-3 shrink-0 tabular-nums">
-                        {entry.interruptions > 0 && (
-                          <span className="text-[11px] text-[#727272]">
-                            {entry.interruptions} check-in
-                            {entry.interruptions === 1 ? '' : 's'}
-                            {entry.exits > 0 ? ` · ${entry.exits} left` : ''}
-                          </span>
-                        )}
-                        <span className="font-bold text-white text-xs min-w-[48px] text-right">
-                          {formatHumanDuration(entry.activeMs)}
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="h-1.5 w-full rounded-full bg-white/[0.06] overflow-hidden pl-7">
-                      <div
-                        className="h-full rounded-full transition-all duration-300"
-                        style={{
-                          width: `${widthPct}%`,
-                          backgroundColor: color,
-                        }}
-                      />
-                    </div>
+                    )}
                   </li>
                 );
               })}
@@ -533,7 +736,7 @@ export function OverviewTab({
           )}
         </div>
 
-        {/* Check-in Outcomes */}
+        {/* Check-in Outcomes + Intent Breakdown */}
         <div className="rounded-2xl bg-[#181818] border border-white/[0.07] p-6">
           <h2 className="text-base font-bold text-white">Check-in Outcomes</h2>
           <p className="text-xs text-[#b3b3b3] mt-0.5 mb-5">
@@ -579,7 +782,25 @@ export function OverviewTab({
                 );
               })}
 
-              <div className="pt-3 mt-4 border-t border-white/[0.06] flex items-center justify-between text-xs text-[#b3b3b3]">
+              {intentEntries.length > 0 && (
+                <div className="pt-3 border-t border-white/[0.06]">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-[#727272] mb-2">
+                    Intent tags (7d)
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {intentEntries.map(([tag, count]) => (
+                      <span
+                        key={tag}
+                        className="rounded-full bg-white/[0.06] px-2.5 py-1 text-[11px] text-[#d4d4d4] tabular-nums"
+                      >
+                        {tag} <strong className="text-white">{count}</strong>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="pt-3 mt-2 border-t border-white/[0.06] flex items-center justify-between text-xs text-[#b3b3b3]">
                 <span>Total check-ins</span>
                 <span className="font-bold text-white tabular-nums">
                   {totals?.interruptionsTotal ?? 0}
@@ -588,6 +809,14 @@ export function OverviewTab({
             </div>
           )}
         </div>
+      </section>
+
+      {/* Peak Drift Hours + Strategy Tips */}
+      <section className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <PeakDriftHoursCard
+          hourlyDriftMs={snapshot?.hourlyDriftMs ?? new Array<number>(24).fill(0)}
+        />
+        <StrategyTipsCard tips={snapshot?.strategyTips ?? []} />
       </section>
     </>
   );

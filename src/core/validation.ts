@@ -116,6 +116,7 @@ export const UserSettingsSchema = z.object({
   trackUnlistedSites: z.boolean(),
   activeModeId: z.string().trim().min(1),
   manualModeOverrideUntil: z.number().finite().nullable(),
+  focusAnchor: z.string().max(140).optional(),
 });
 
 export const ConfigBundleSchema = z

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildDailySummary,
   buildOverviewSnapshot,
+  formatWeeklyDigestMarkdown,
 } from '@/core/analytics/rollups';
 import {
   createDefaultConfigBundle,
@@ -21,10 +22,12 @@ function makeSession(overrides: Partial<UsageSession>): UsageSession {
     categoryId: overrides.categoryId ?? 'entertainment',
     modeId: overrides.modeId ?? 'normal',
     ruleId: overrides.ruleId ?? 'rule-youtube',
+    subActivity: overrides.subActivity,
     startTime: overrides.startTime ?? 1000,
     endTime: overrides.endTime ?? 61000,
     lastCheckpointAt: overrides.lastCheckpointAt ?? 61000,
     activeDurationMs: overrides.activeDurationMs ?? 60_000,
+    voiceDurationMs: overrides.voiceDurationMs,
     interruptionCount: overrides.interruptionCount ?? 0,
   };
 }
@@ -40,6 +43,7 @@ function makeEvent(overrides: Partial<InterruptionEvent>): InterruptionEvent {
     snoozeIndex: overrides.snoozeIndex ?? 0,
     styleShown: overrides.styleShown ?? 'floating',
     action: overrides.action ?? 'leave',
+    intentTag: overrides.intentTag,
     sessionDurationMs: overrides.sessionDurationMs ?? 60_000,
   };
 }
@@ -226,5 +230,92 @@ describe('validated config import', () => {
     const updated = await repo.getConfig();
     expect(updated.rules).toHaveLength(2);
     expect(updated.settings.breathingDelaySec).toBe(5);
+  });
+});
+
+describe('Phase 3 behavioral analytics & Discord voice rollups', () => {
+  it('separates Discord voice duration from active text browsing without double-counting', () => {
+    const now = new Date(2026, 11, 23, 21, 15, 0).getTime();
+    const todayKey = getLocalDateKey(now);
+    const dateKeys = getRecentDateKeys(7, now);
+
+    const snapshot = buildOverviewSnapshot({
+      dateKeys,
+      todayKey,
+      categories: DEFAULT_CATEGORIES,
+      sessions: [
+        makeSession({
+          id: 'dc-text',
+          dateKey: todayKey,
+          domain: 'discord.com',
+          categoryId: 'communication',
+          activeDurationMs: 20 * 60_000,
+          startTime: now - 20 * 60_000,
+        }),
+        makeSession({
+          id: 'dc-voice',
+          dateKey: todayKey,
+          domain: 'discord.com',
+          categoryId: 'communication',
+          subActivity: 'voice',
+          activeDurationMs: 0,
+          voiceDurationMs: 45 * 60_000,
+          startTime: now - 45 * 60_000,
+        }),
+        makeSession({
+          id: 'yt-shorts',
+          dateKey: todayKey,
+          domain: 'youtube.com',
+          categoryId: 'entertainment',
+          subActivity: '/shorts/*',
+          activeDurationMs: 15 * 60_000,
+          startTime: now,
+        }),
+      ],
+      events: [
+        makeEvent({
+          id: 'ev-1',
+          dateKey: todayKey,
+          domain: 'youtube.com',
+          action: 'continue',
+          intentTag: 'Taking a break',
+        }),
+        makeEvent({
+          id: 'ev-2',
+          dateKey: todayKey,
+          domain: 'youtube.com',
+          action: 'continue',
+        }),
+        makeEvent({
+          id: 'ev-3',
+          dateKey: todayKey,
+          domain: 'youtube.com',
+          action: 'continue',
+        }),
+      ],
+    });
+
+    const discord = snapshot.weekTopDomains.find((d) => d.domain === 'discord.com');
+    expect(discord?.activeMs).toBe(20 * 60_000);
+    expect(discord?.voiceMs).toBe(45 * 60_000);
+    expect(discord?.subBreakdown?.voice).toBe(45 * 60_000);
+    expect(discord?.subBreakdown?.text).toBe(20 * 60_000);
+    expect(snapshot.weekTotals.totalActiveMs).toBe(35 * 60_000);
+    expect(snapshot.weekTotals.totalVoiceMs).toBe(45 * 60_000);
+
+    expect(snapshot.hourlyDriftMs[21]).toBe(15 * 60_000);
+    expect(snapshot.intentBreakdown['Taking a break']).toBe(1);
+    expect(snapshot.intentBreakdown.Untagged).toBe(2);
+
+    const tipIds = snapshot.strategyTips.map((t) => t.id);
+    expect(tipIds).toContain('tip-snooze');
+    expect(tipIds).toContain('tip-shorts');
+    expect(tipIds).toContain('tip-discord-voice');
+    expect(tipIds).toContain('tip-peak-hour');
+
+    const md = formatWeeklyDigestMarkdown(snapshot);
+    expect(md).toContain('# Offset Weekly Digest');
+    expect(md).toContain('45 min voice');
+    expect(md).toContain('## Strategy Tips');
   });
 });

@@ -13,6 +13,21 @@ export function ExitApp() {
   );
 
   const [remainingMs, setRemainingMs] = useState(totalSec * 1000);
+  const [focusAnchor, setFocusAnchor] = useState<string>('');
+
+  useEffect(() => {
+    void chrome.storage.local
+      .get('offset:settings')
+      .then((res) => {
+        const settings = res['offset:settings'] as
+          | { focusAnchor?: string }
+          | undefined;
+        if (settings?.focusAnchor?.trim()) {
+          setFocusAnchor(settings.focusAnchor.trim());
+        }
+      })
+      .catch(() => undefined);
+  }, []);
 
   useEffect(() => {
     if (mode !== 'break') return;
@@ -142,11 +157,22 @@ export function ExitApp() {
             <h1 className="text-3xl font-extrabold tracking-tight mb-3">
               Good catch.
             </h1>
-            <p className="text-base text-[#b3b3b3] mb-8 leading-relaxed">
+            <p className="text-base text-[#b3b3b3] mb-6 leading-relaxed">
               You stepped away from{' '}
               <span className="text-white font-semibold">{fromDomain}</span>{' '}
               before losing track of time.
             </p>
+
+            {focusAnchor && (
+              <div className="mb-8 rounded-2xl bg-[#181818] border border-[#1ED760]/30 px-5 py-4 text-left">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-[#1ED760] mb-1">
+                  Return to your focus
+                </div>
+                <div className="text-sm font-semibold text-white">
+                  {focusAnchor}
+                </div>
+              </div>
+            )}
 
             <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
               <button

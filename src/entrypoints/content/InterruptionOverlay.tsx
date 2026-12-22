@@ -195,6 +195,13 @@ export function InterruptionOverlay({
             Take one slow breath before choosing your next step.
           </p>
 
+          {payload.focusAnchor && (
+            <div className="offset-anchor-pill">
+              <span className="offset-anchor-label">Return to:</span>{' '}
+              <span className="offset-anchor-text">{payload.focusAnchor}</span>
+            </div>
+          )}
+
           <div className="offset-stat-strip">
             <div className="offset-stat-box">
               <div className="offset-stat-label">Time Spent</div>
@@ -305,6 +312,13 @@ export function InterruptionOverlay({
           You reached {checkInNumber} check-ins on this visit. Ready to step
           away and reset?
         </p>
+
+        {payload.focusAnchor && (
+          <div className="offset-anchor-pill offset-anchor-pill--veil">
+            <span className="offset-anchor-label">Return to:</span>{' '}
+            <span className="offset-anchor-text">{payload.focusAnchor}</span>
+          </div>
+        )}
 
         <div className="offset-actions-center">
           <button

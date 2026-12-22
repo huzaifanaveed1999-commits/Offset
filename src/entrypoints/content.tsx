@@ -104,7 +104,56 @@ export default defineContentScript({
     };
 
     chrome.runtime.onMessage.addListener(onMessage);
+
+    // Lightweight, privacy-safe Discord Web voice-channel detector.
+    // Checks only UI voice-connection state (never reads messages or audio).
+    let voiceCleanup: (() => void) | null = null;
+    if (/(^|\.)discord\.com$/i.test(window.location.hostname)) {
+      let lastVoiceActive = false;
+
+      const isDiscordVoiceConnected = (): boolean => {
+        const disconnectBtn = document.querySelector(
+          'button[aria-label="Disconnect"], button[aria-label*="Disconnect" i]'
+        );
+        if (disconnectBtn) return true;
+        const rtcEl = document.querySelector(
+          '[aria-label*="Voice Connected" i], [class*="connection"] [class*="inner"]'
+        );
+        if (rtcEl && /voice connected|rtc connected/i.test(rtcEl.textContent ?? '')) {
+          return true;
+        }
+        return false;
+      };
+
+      const reportVoice = (active: boolean) => {
+        if (active === lastVoiceActive) return;
+        lastVoiceActive = active;
+        try {
+          void chrome.runtime.sendMessage({
+            type: 'VOICE_STATE_UPDATE',
+            domain: 'discord.com',
+            active,
+          });
+        } catch {
+          // Extension context may be invalidated during reload.
+        }
+      };
+
+      const checkVoice = () => reportVoice(isDiscordVoiceConnected());
+      checkVoice();
+      const intervalId = window.setInterval(checkVoice, 3000);
+      const onUnload = () => reportVoice(false);
+      window.addEventListener('pagehide', onUnload);
+
+      voiceCleanup = () => {
+        window.clearInterval(intervalId);
+        window.removeEventListener('pagehide', onUnload);
+        reportVoice(false);
+      };
+    }
+
     ctx.onInvalidated(() => {
+      voiceCleanup?.();
       chrome.runtime.onMessage.removeListener(onMessage);
       unmountCurrent();
     });

@@ -7,6 +7,15 @@ import type { BackgroundRequest, ContentMessage } from '@/messaging/protocol';
 
 const ALARM_HEARTBEAT = 'offset:heartbeat';
 const ALARM_INTERRUPT = 'offset:interrupt';
+const VOICE_STATE_KEY = 'offset:discordVoice';
+
+interface ActiveVoiceSession {
+  tabId: number;
+  sessionId: string;
+  startedAt: number;
+  lastCheckpointAt: number;
+  accumulatedMs: number;
+}
 
 export default defineBackground(() => {
   const storage = new ChromeStorageRepository();
@@ -211,8 +220,90 @@ export default defineBackground(() => {
     });
   });
 
+  async function getVoiceSession(): Promise<ActiveVoiceSession | null> {
+    const res = await chrome.storage.local.get(VOICE_STATE_KEY);
+    return (res[VOICE_STATE_KEY] as ActiveVoiceSession | undefined) ?? null;
+  }
+
+  async function saveVoiceSession(voice: ActiveVoiceSession | null): Promise<void> {
+    if (!voice) {
+      await chrome.storage.local.remove(VOICE_STATE_KEY);
+      return;
+    }
+    await chrome.storage.local.set({ [VOICE_STATE_KEY]: voice });
+  }
+
+  async function flushVoiceSession(
+    now: number,
+    options?: { close?: boolean; onlyTabId?: number }
+  ): Promise<void> {
+    const voice = await getVoiceSession();
+    if (!voice) return;
+    if (options?.onlyTabId !== undefined && voice.tabId !== options.onlyTabId) {
+      return;
+    }
+    const rawDelta = Math.max(0, now - voice.lastCheckpointAt);
+    // Sleep guard: ignore massive gaps (> 5 minutes between heartbeats).
+    const safeDelta = rawDelta <= 5 * 60_000 ? rawDelta : 0;
+    const accumulatedMs = voice.accumulatedMs + safeDelta;
+    const config = await storage.getConfig();
+
+    await storage.upsertUsageSession({
+      id: voice.sessionId,
+      dateKey: getLocalDateKey(voice.startedAt),
+      domain: 'discord.com',
+      categoryId: 'communication',
+      modeId: config.settings.activeModeId,
+      ruleId: 'rule-discord',
+      subActivity: 'voice',
+      startTime: voice.startedAt,
+      endTime: options?.close ? now : null,
+      lastCheckpointAt: now,
+      activeDurationMs: 0,
+      voiceDurationMs: accumulatedMs,
+      interruptionCount: 0,
+    });
+
+    if (options?.close) {
+      await saveVoiceSession(null);
+    } else {
+      await saveVoiceSession({
+        ...voice,
+        lastCheckpointAt: now,
+        accumulatedMs,
+      });
+    }
+  }
+
+  async function handleDiscordVoiceState(
+    tabId: number,
+    active: boolean
+  ): Promise<void> {
+    const now = Date.now();
+    const existing = await getVoiceSession();
+    if (active) {
+      if (existing && existing.tabId === tabId) {
+        await flushVoiceSession(now);
+        return;
+      }
+      if (existing) {
+        await flushVoiceSession(now, { close: true });
+      }
+      await saveVoiceSession({
+        tabId,
+        sessionId: `voice-${crypto.randomUUID()}`,
+        startedAt: now,
+        lastCheckpointAt: now,
+        accumulatedMs: 0,
+      });
+    } else if (existing && existing.tabId === tabId) {
+      await flushVoiceSession(now, { close: true, onlyTabId: tabId });
+    }
+  }
+
   chrome.tabs.onRemoved.addListener((tabId) => {
     void enqueue(async () => {
+      await flushVoiceSession(Date.now(), { close: true, onlyTabId: tabId });
       await engine.onTabRemoved(tabId);
     });
   });
@@ -256,6 +347,7 @@ export default defineBackground(() => {
       });
     } else if (alarm.name === ALARM_HEARTBEAT) {
       void enqueue(async () => {
+        await flushVoiceSession(Date.now());
         await engine.onHeartbeat();
       });
     }
@@ -270,6 +362,7 @@ export default defineBackground(() => {
     'RESUME_MONITORING',
     'ADD_TEMP_EXCEPTION',
     'RULES_UPDATED',
+    'SET_FOCUS_ANCHOR',
   ]);
 
   chrome.runtime.onMessage.addListener(
@@ -337,6 +430,27 @@ export default defineBackground(() => {
           case 'RULES_UPDATED':
             await engine.onRulesUpdated();
             return { ok: true as const };
+          case 'SET_FOCUS_ANCHOR': {
+            const cfg = await storage.getConfig();
+            const anchor = message.anchor.trim().slice(0, 140);
+            await storage.saveSettings({
+              ...cfg.settings,
+              focusAnchor: anchor,
+            });
+            return { ok: true as const, anchor };
+          }
+          case 'VOICE_STATE_UPDATE': {
+            const senderUrl = sender?.url ?? '';
+            const isDiscordTab = /^https?:\/\/([^/]+\.)?discord\.com(\/|$)/i.test(
+              senderUrl
+            );
+            const tabId = sender?.tab?.id;
+            if (!isDiscordTab || tabId === undefined) {
+              return { ok: false as const };
+            }
+            await handleDiscordVoiceState(tabId, message.active);
+            return { ok: true as const };
+          }
           case 'INTERRUPTION_ACTION':
             return engine.handleInterruptionAction({
               interruptionId: message.interruptionId,

@@ -248,6 +248,7 @@ export const DEFAULT_SETTINGS: UserSettings = {
   trackUnlistedSites: false,
   activeModeId: 'normal',
   manualModeOverrideUntil: null,
+  focusAnchor: '',
 };
 
 export function createInitialTrackingState(): ActiveTrackingState {

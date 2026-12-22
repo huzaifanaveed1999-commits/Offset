@@ -499,6 +499,34 @@
   background: #1ed760;
 }
 
+/* ---------- Focus Anchor Pill ---------- */
+
+.offset-anchor-pill {
+  margin: 0 0 14px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: rgba(30, 215, 96, 0.1);
+  border: 1px solid rgba(30, 215, 96, 0.3);
+  font-size: 13px;
+  line-height: 1.4;
+  color: #ffffff;
+}
+
+.offset-anchor-pill--veil {
+  max-width: 400px;
+  margin: 0 auto 20px;
+  text-align: center;
+}
+
+.offset-anchor-label {
+  color: #1ed760;
+  font-weight: 700;
+}
+
+.offset-anchor-text {
+  font-weight: 600;
+}
+
 /* ---------- Reduced Motion ---------- */
 
 @media (prefers-reduced-motion: reduce) {

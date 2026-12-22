@@ -28,12 +28,18 @@ export function PopupApp() {
   const [pauseMenuOpen, setPauseMenuOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [anchorDraft, setAnchorDraft] = useState('');
+  const [anchorLoaded, setAnchorLoaded] = useState(false);
 
   const loadState = useCallback(async () => {
     try {
       const res = await sendToBackground({ type: 'GET_LIVE_STATE' });
       if (res && res.state) {
         setLive(res);
+        if (!anchorLoaded) {
+          setAnchorDraft(res.settings.focusAnchor ?? '');
+          setAnchorLoaded(true);
+        }
       }
     } catch {
       // Service worker may still be initializing.
@@ -52,6 +58,20 @@ export function PopupApp() {
       window.clearInterval(tick);
     };
   }, [loadState]);
+
+  const handleSaveAnchor = async () => {
+    setBusy(true);
+    try {
+      await sendToBackground({
+        type: 'SET_FOCUS_ANCHOR',
+        anchor: anchorDraft,
+      });
+      await loadState();
+      showNotice(anchorDraft.trim() ? 'Focus anchor saved' : 'Focus anchor cleared');
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const showNotice = (msg: string) => {
     setStatusNotice(msg);
@@ -497,6 +517,45 @@ export function PopupApp() {
               </p>
             </div>
           )}
+        </section>
+
+        {/* Focus Anchor */}
+        <section className="rounded-xl bg-[#181818] border border-white/[0.06] p-3">
+          <div className="flex items-center justify-between mb-1.5">
+            <label
+              htmlFor="offset-focus-anchor"
+              className="text-[10px] font-bold uppercase tracking-wider text-[#727272]"
+            >
+              Right now I&apos;m doing
+            </label>
+            {anchorDraft !== (live?.settings.focusAnchor ?? '') && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleSaveAnchor()}
+                className="text-[10px] font-bold text-[#1ED760] hover:underline cursor-pointer"
+              >
+                Save
+              </button>
+            )}
+          </div>
+          <input
+            id="offset-focus-anchor"
+            type="text"
+            maxLength={140}
+            value={anchorDraft}
+            onChange={(e) => setAnchorDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') void handleSaveAnchor();
+            }}
+            onBlur={() => {
+              if (anchorDraft !== (live?.settings.focusAnchor ?? '')) {
+                void handleSaveAnchor();
+              }
+            }}
+            placeholder="e.g. Finish lab notes — 15 min"
+            className="w-full rounded-lg bg-[#242424] border border-white/[0.08] px-2.5 py-1.5 text-xs text-white placeholder-[#727272] focus:border-[#1ED760] focus:outline-none"
+          />
         </section>
 
         {/* Today's Compact Summary */}

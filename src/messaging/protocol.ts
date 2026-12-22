@@ -21,6 +21,8 @@ export type BackgroundRequest =
       reason?: string;
     }
   | { type: 'RULES_UPDATED' }
+  | { type: 'SET_FOCUS_ANCHOR'; anchor: string }
+  | { type: 'VOICE_STATE_UPDATE'; domain: 'discord.com'; active: boolean }
   | ({ type: 'INTERRUPTION_ACTION' } & InterruptionActionPayload);
 
 export type BackgroundResponseMap = {
@@ -32,6 +34,8 @@ export type BackgroundResponseMap = {
   RESUME_MONITORING: { ok: true };
   ADD_TEMP_EXCEPTION: { exception: TempException };
   RULES_UPDATED: { ok: true };
+  SET_FOCUS_ANCHOR: { ok: true; anchor: string };
+  VOICE_STATE_UPDATE: { ok: true };
   INTERRUPTION_ACTION: { ok: boolean };
 };
 

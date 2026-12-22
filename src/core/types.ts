@@ -87,10 +87,12 @@ export interface UsageSession {
   categoryId: string;
   modeId: string;
   ruleId: string | null;
+  subActivity?: string;
   startTime: number;
   endTime: number | null;
   lastCheckpointAt: number;
   activeDurationMs: number;
+  voiceDurationMs?: number;
   interruptionCount: number;
 }
 
@@ -112,8 +114,12 @@ export interface DomainBreakdownEntry {
   domain: string;
   categoryId: string;
   activeMs: number;
+  voiceMs?: number;
+  visitCount?: number;
+  longestSessionMs?: number;
   interruptions: number;
   exits: number;
+  subBreakdown?: Record<string, number>;
 }
 
 export interface DailySummary {
@@ -137,6 +143,7 @@ export interface UserSettings {
   trackUnlistedSites: boolean;
   activeModeId: string;
   manualModeOverrideUntil: number | null;
+  focusAnchor?: string;
 }
 
 export type TrackingStatus = 'tracking' | 'idle' | 'unfocused' | 'paused';
@@ -211,6 +218,7 @@ export interface ShowInterruptionPayload {
   breathingDelaySec: number;
   modeName: string;
   modeColor: string;
+  focusAnchor?: string;
 }
 
 export interface InterruptionActionPayload {

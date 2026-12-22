@@ -60,6 +60,14 @@ function makeId(gen?: () => string): string {
   return `id_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
+function deriveSubActivity(state: ActiveTrackingState): string | undefined {
+  if (state.matchedPattern) return state.matchedPattern;
+  if (state.domain === 'youtube.com' && state.url?.includes('/watch')) {
+    return '/watch';
+  }
+  return undefined;
+}
+
 function getActiveMode(config: ConfigBundle) {
   return (
     config.modes.find((m) => m.id === config.settings.activeModeId) ??
@@ -106,6 +114,7 @@ export class TrackerEngine {
       categoryId: state.categoryId ?? 'neutral',
       modeId,
       ruleId: state.ruleId,
+      subActivity: deriveSubActivity(state),
       startTime: state.sessionStartedAt,
       endTime,
       lastCheckpointAt: endTime ?? state.lastCheckpointAt ?? state.sessionStartedAt,
@@ -738,6 +747,7 @@ export class TrackerEngine {
       breathingDelaySec: config.settings.breathingDelaySec,
       modeName: activeMode.name,
       modeColor: activeMode.color,
+      focusAnchor: config.settings.focusAnchor?.trim() || undefined,
     };
 
     if (stage === 'notification') {

@@ -5,6 +5,7 @@ import type {
   InterruptionEvent,
   UsageSession,
 } from '../types';
+import { formatHumanDuration } from '../utils/time';
 
 export interface LiveExtraMs {
   domain: string;
@@ -20,8 +21,16 @@ export interface OutcomeCounts {
   dismissedCount: number;
 }
 
+export interface StrategyTip {
+  id: string;
+  tone: 'warning' | 'insight' | 'positive';
+  title: string;
+  detail: string;
+}
+
 export interface OverviewTotals {
   totalActiveMs: number;
+  totalVoiceMs: number;
   productiveMs: number;
   distractingMs: number;
   neutralMs: number;
@@ -45,6 +54,12 @@ export interface OverviewSnapshot {
   weekTopDomains: DomainBreakdownEntry[];
   todayTotals: OverviewTotals;
   weekTotals: OverviewTotals;
+  /** Distracting + communication time bucketed by local hour (0–23). */
+  hourlyDriftMs: number[];
+  /** Check-in intent tag counts across the 7-day window. */
+  intentBreakdown: Record<string, number>;
+  /** Local rule-tuning insights generated from actual 7-day behavior. */
+  strategyTips: StrategyTip[];
 }
 
 export function createEmptyDailySummary(dateKey: string): DailySummary {
@@ -120,8 +135,12 @@ export function buildDailySummary(
       domain,
       categoryId,
       activeMs: 0,
+      voiceMs: 0,
+      visitCount: 0,
+      longestSessionMs: 0,
       interruptions: 0,
       exits: 0,
+      subBreakdown: {},
     };
     summary.domainBreakdown[domain] = created;
     return created;
@@ -129,14 +148,34 @@ export function buildDailySummary(
 
   for (const session of sessions) {
     const dur = Math.max(0, session.activeDurationMs);
-    summary.totalActiveMs += dur;
-    const polarity = polarityByCategory.get(session.categoryId) ?? 'neutral';
-    if (polarity === 'productive') summary.productiveMs += dur;
-    else if (polarity === 'distracting') summary.distractingMs += dur;
-    else summary.neutralMs += dur;
+    const voiceDur = Math.max(0, session.voiceDurationMs ?? 0);
+
+    if (dur > 0) {
+      summary.totalActiveMs += dur;
+      const polarity = polarityByCategory.get(session.categoryId) ?? 'neutral';
+      if (polarity === 'productive') summary.productiveMs += dur;
+      else if (polarity === 'distracting') summary.distractingMs += dur;
+      else summary.neutralMs += dur;
+    }
 
     const entry = ensureDomain(session.domain, session.categoryId);
     entry.activeMs += dur;
+    entry.voiceMs = (entry.voiceMs ?? 0) + voiceDur;
+
+    if (dur > 0) {
+      entry.visitCount = (entry.visitCount ?? 0) + 1;
+      entry.longestSessionMs = Math.max(entry.longestSessionMs ?? 0, dur);
+    }
+
+    const sub = entry.subBreakdown ?? {};
+    if (session.subActivity === 'voice' && voiceDur > 0) {
+      sub.voice = (sub.voice ?? 0) + voiceDur;
+    } else if (dur > 0) {
+      const subKey =
+        session.subActivity ?? (session.domain === 'discord.com' ? 'text' : 'general');
+      sub[subKey] = (sub[subKey] ?? 0) + dur;
+    }
+    entry.subBreakdown = sub;
   }
 
   if (liveExtra && liveExtra.ms > 0) {
@@ -149,6 +188,7 @@ export function buildDailySummary(
 
     const entry = ensureDomain(liveExtra.domain, liveExtra.categoryId);
     entry.activeMs += extraMs;
+    entry.longestSessionMs = Math.max(entry.longestSessionMs ?? 0, extraMs);
   }
 
   summary.interruptionsTotal = events.length;
@@ -178,20 +218,44 @@ export function aggregateTopDomains(
       const existing = byDomain.get(entry.domain);
       if (existing) {
         existing.activeMs += entry.activeMs;
+        existing.voiceMs = (existing.voiceMs ?? 0) + (entry.voiceMs ?? 0);
+        existing.visitCount =
+          (existing.visitCount ?? 0) + (entry.visitCount ?? 0);
+        existing.longestSessionMs = Math.max(
+          existing.longestSessionMs ?? 0,
+          entry.longestSessionMs ?? 0
+        );
         existing.interruptions += entry.interruptions;
         existing.exits += entry.exits;
         if (!existing.categoryId && entry.categoryId) {
           existing.categoryId = entry.categoryId;
         }
+        const mergedSub: Record<string, number> = {
+          ...(existing.subBreakdown ?? {}),
+        };
+        for (const [k, v] of Object.entries(entry.subBreakdown ?? {})) {
+          mergedSub[k] = (mergedSub[k] ?? 0) + v;
+        }
+        existing.subBreakdown = mergedSub;
       } else {
-        byDomain.set(entry.domain, { ...entry });
+        byDomain.set(entry.domain, {
+          ...entry,
+          subBreakdown: { ...(entry.subBreakdown ?? {}) },
+        });
       }
     }
   }
 
   return Array.from(byDomain.values())
-    .filter((e) => e.activeMs > 0 || e.interruptions > 0)
-    .sort((a, b) => b.activeMs - a.activeMs || b.interruptions - a.interruptions)
+    .filter(
+      (e) =>
+        e.activeMs > 0 || (e.voiceMs ?? 0) > 0 || e.interruptions > 0
+    )
+    .sort(
+      (a, b) =>
+        b.activeMs + (b.voiceMs ?? 0) - (a.activeMs + (a.voiceMs ?? 0)) ||
+        b.interruptions - a.interruptions
+    )
     .slice(0, Math.max(1, limit));
 }
 
@@ -200,6 +264,7 @@ function buildTotals(
   outcomes: OutcomeCounts
 ): OverviewTotals {
   let totalActiveMs = 0;
+  let totalVoiceMs = 0;
   let productiveMs = 0;
   let distractingMs = 0;
   let neutralMs = 0;
@@ -211,6 +276,9 @@ function buildTotals(
     distractingMs += s.distractingMs;
     neutralMs += s.neutralMs;
     interruptionsTotal += s.interruptionsTotal;
+    for (const entry of Object.values(s.domainBreakdown)) {
+      totalVoiceMs += entry.voiceMs ?? 0;
+    }
   }
 
   const productiveSharePct =
@@ -224,6 +292,7 @@ function buildTotals(
 
   return {
     totalActiveMs,
+    totalVoiceMs,
     productiveMs,
     distractingMs,
     neutralMs,
@@ -236,6 +305,136 @@ function buildTotals(
     productiveSharePct,
     leaveRatePct,
   };
+}
+
+function computeHourlyDriftMs(
+  categories: Category[],
+  sessions: UsageSession[],
+  dateKeySet: Set<string>
+): number[] {
+  const buckets = new Array<number>(24).fill(0);
+  const polarityByCategory = new Map(categories.map((c) => [c.id, c.polarity]));
+
+  for (const s of sessions) {
+    if (!dateKeySet.has(s.dateKey)) continue;
+    if (s.activeDurationMs <= 0) continue;
+    const polarity = polarityByCategory.get(s.categoryId) ?? 'neutral';
+    if (polarity !== 'distracting') continue;
+    const hour = new Date(s.startTime).getHours();
+    if (hour >= 0 && hour < 24) {
+      buckets[hour] = (buckets[hour] ?? 0) + s.activeDurationMs;
+    }
+  }
+  return buckets;
+}
+
+function computeIntentBreakdown(
+  events: InterruptionEvent[],
+  dateKeySet: Set<string>
+): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const ev of events) {
+    if (!dateKeySet.has(ev.dateKey)) continue;
+    const key = ev.intentTag?.trim() || 'Untagged';
+    counts[key] = (counts[key] ?? 0) + 1;
+  }
+  return counts;
+}
+
+function generateStrategyTips(params: {
+  weekTopDomains: DomainBreakdownEntry[];
+  weekTotals: OverviewTotals;
+  hourlyDriftMs: number[];
+}): StrategyTip[] {
+  const { weekTopDomains, weekTotals, hourlyDriftMs } = params;
+  const tips: StrategyTip[] = [];
+
+  // 1. High snooze rate tip
+  const highSnooze = weekTopDomains.find(
+    (d) => d.interruptions >= 3 && d.exits / d.interruptions <= 0.35
+  );
+  if (highSnooze) {
+    const snoozePct = Math.round(
+      ((highSnooze.interruptions - highSnooze.exits) / highSnooze.interruptions) *
+        100
+    );
+    tips.push({
+      id: 'tip-snooze',
+      tone: 'warning',
+      title: `Tighten ${highSnooze.domain}`,
+      detail: `You continued past ${snoozePct}% of check-ins on ${highSnooze.domain} (${highSnooze.interruptions} total). Lowering the initial interval or reducing max snoozes helps break autopilot.`,
+    });
+  }
+
+  // 2. YouTube Shorts share tip
+  const yt = weekTopDomains.find((d) => d.domain === 'youtube.com');
+  const shortsMs = yt?.subBreakdown?.['/shorts/*'] ?? 0;
+  if (yt && shortsMs >= 10 * 60_000) {
+    tips.push({
+      id: 'tip-shorts',
+      tone: 'warning',
+      title: `${formatHumanDuration(shortsMs)} on YouTube Shorts`,
+      detail:
+        'Shorts create rapid dopamine loops. Consider keeping YouTube Watch at 15–45m in Learning mode while capping /shorts/* at 2–3m.',
+    });
+  }
+
+  // 3. Discord voice vs text insight
+  const discord = weekTopDomains.find((d) => d.domain === 'discord.com');
+  const voiceMs = discord?.voiceMs ?? 0;
+  if (discord && voiceMs >= 15 * 60_000) {
+    tips.push({
+      id: 'tip-discord-voice',
+      tone: 'insight',
+      title: `Discord split: ${formatHumanDuration(voiceMs)} in Voice`,
+      detail: `Active browsing was ${formatHumanDuration(discord.activeMs)} alongside ${formatHumanDuration(voiceMs)} in voice calls. Decide whether those calls were planned social time or study drift.`,
+    });
+  }
+
+  // 4. Peak drift hour tip
+  let peakHour = -1;
+  let peakMs = 0;
+  hourlyDriftMs.forEach((ms, hr) => {
+    if (ms > peakMs) {
+      peakMs = ms;
+      peakHour = hr;
+    }
+  });
+  if (peakHour >= 0 && peakMs >= 10 * 60_000) {
+    const startLabel = `${String(peakHour).padStart(2, '0')}:00`;
+    const endLabel = `${String((peakHour + 1) % 24).padStart(2, '0')}:00`;
+    tips.push({
+      id: 'tip-peak-hour',
+      tone: 'insight',
+      title: `Peak distraction window: ${startLabel}–${endLabel}`,
+      detail: `${formatHumanDuration(peakMs)} of distracting time started in this hour. Try switching to Focus Mode right before ${startLabel}.`,
+    });
+  }
+
+  // 5. Fragmentation tip
+  const fragmented = weekTopDomains.find(
+    (d) => (d.visitCount ?? 0) >= 8 && d.activeMs / (d.visitCount ?? 1) < 3 * 60_000
+  );
+  if (fragmented) {
+    tips.push({
+      id: 'tip-fragmented',
+      tone: 'insight',
+      title: `Frequent quick-checks on ${fragmented.domain}`,
+      detail: `${fragmented.visitCount} short visits this week. Quick peeks fragment deep focus even when total minutes look low.`,
+    });
+  }
+
+  // 6. Positive reinforcement
+  if (weekTotals.interruptionsTotal >= 3 && weekTotals.leaveRatePct >= 50) {
+    tips.push({
+      id: 'tip-win',
+      tone: 'positive',
+      title: `Strong exit habit (${weekTotals.leaveRatePct}%)`,
+      detail: `You chose Leave or Break on ${weekTotals.exitsCount + weekTotals.breaksCount} of ${weekTotals.interruptionsTotal} check-ins over the last 7 days.`,
+    });
+  }
+
+  return tips.slice(0, 4);
 }
 
 export function buildOverviewSnapshot(params: {
@@ -282,10 +481,19 @@ export function buildOverviewSnapshot(params: {
       liveExtra
     );
 
-  const todayOutcomes = computeOutcomeCounts(eventsByDate.get(todayKey) ?? []);
   const dateKeySet = new Set(dateKeys);
+  const todayOutcomes = computeOutcomeCounts(eventsByDate.get(todayKey) ?? []);
   const weekEvents = events.filter((ev) => dateKeySet.has(ev.dateKey));
   const weekOutcomes = computeOutcomeCounts(weekEvents);
+  const weekTopDomains = aggregateTopDomains(dailySeries, 10);
+  const weekTotals = buildTotals(dailySeries, weekOutcomes);
+  const hourlyDriftMs = computeHourlyDriftMs(categories, sessions, dateKeySet);
+  const intentBreakdown = computeIntentBreakdown(events, dateKeySet);
+  const strategyTips = generateStrategyTips({
+    weekTopDomains,
+    weekTotals,
+    hourlyDriftMs,
+  });
 
   return {
     todayKey,
@@ -294,8 +502,48 @@ export function buildOverviewSnapshot(params: {
     todayOutcomes,
     weekOutcomes,
     todayTopDomains: aggregateTopDomains([todaySummary], 10),
-    weekTopDomains: aggregateTopDomains(dailySeries, 10),
+    weekTopDomains,
     todayTotals: buildTotals([todaySummary], todayOutcomes),
-    weekTotals: buildTotals(dailySeries, weekOutcomes),
+    weekTotals,
+    hourlyDriftMs,
+    intentBreakdown,
+    strategyTips,
   };
+}
+
+/**
+ * Generates a clean Obsidian-ready Markdown weekly digest from an OverviewSnapshot.
+ */
+export function formatWeeklyDigestMarkdown(snapshot: OverviewSnapshot): string {
+  const { weekTotals, weekTopDomains, strategyTips, todayKey } = snapshot;
+  const lines: string[] = [
+    `# Offset Weekly Digest (ending ${todayKey})`,
+    '',
+    `- **Active time (7d):** ${formatHumanDuration(weekTotals.totalActiveMs)}`,
+    `- **Productive share:** ${weekTotals.productiveSharePct}% (${formatHumanDuration(weekTotals.productiveMs)})`,
+    `- **Distracting time:** ${formatHumanDuration(weekTotals.distractingMs)}`,
+    `- **Discord voice time:** ${formatHumanDuration(weekTotals.totalVoiceMs)}`,
+    `- **Check-ins:** ${weekTotals.interruptionsTotal} (${weekTotals.leaveRatePct}% leave/break rate)`,
+    '',
+    '## Top Websites',
+  ];
+
+  for (const d of weekTopDomains) {
+    const voicePart =
+      (d.voiceMs ?? 0) > 0 ? ` + ${formatHumanDuration(d.voiceMs!)} voice` : '';
+    const visitsPart =
+      (d.visitCount ?? 0) > 0 ? ` · ${d.visitCount} visits` : '';
+    lines.push(
+      `- **${d.domain}** — ${formatHumanDuration(d.activeMs)}${voicePart}${visitsPart}`
+    );
+  }
+
+  if (strategyTips.length > 0) {
+    lines.push('', '## Strategy Tips');
+    for (const tip of strategyTips) {
+      lines.push(`- **${tip.title}:** ${tip.detail}`);
+    }
+  }
+
+  return `${lines.join('\n')}\n`;
 }
