@@ -17,6 +17,7 @@ import {
   formatWeeklyDigestMarkdown,
   type OverviewSnapshot,
   type StrategyTip,
+  type StrategyTipAction,
 } from '@/core/analytics/rollups';
 import type { Category, DailySummary, FocusMode } from '@/core/types';
 import {
@@ -32,6 +33,7 @@ interface OverviewTabProps {
   loading: boolean;
   onRefresh: () => void;
   onOpenRules: () => void;
+  onApplyTip?: (action: StrategyTipAction) => void;
 }
 
 type RangeMode = 'today' | '7d';
@@ -318,7 +320,13 @@ function PeakDriftHoursCard({ hourlyDriftMs }: { hourlyDriftMs: number[] }) {
   );
 }
 
-function StrategyTipsCard({ tips }: { tips: StrategyTip[] }) {
+function StrategyTipsCard({
+  tips,
+  onApplyTip,
+}: {
+  tips: StrategyTip[];
+  onApplyTip?: (action: StrategyTipAction) => void;
+}) {
   const toneStyles: Record<StrategyTip['tone'], string> = {
     warning: 'border-[#F59E0B]/30 bg-[#F59E0B]/[0.06]',
     insight: 'border-[#38BDF8]/30 bg-[#38BDF8]/[0.06]',
@@ -347,12 +355,25 @@ function StrategyTipsCard({ tips }: { tips: StrategyTip[] }) {
               key={tip.id}
               className={`rounded-xl border p-3.5 ${toneStyles[tip.tone]}`}
             >
-              <div className="text-xs font-bold text-white mb-0.5">
-                {tip.title}
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-white mb-0.5">
+                    {tip.title}
+                  </div>
+                  <p className="text-[11px] text-[#d4d4d4] leading-relaxed">
+                    {tip.detail}
+                  </p>
+                </div>
+                {tip.action && onApplyTip && (
+                  <button
+                    type="button"
+                    onClick={() => onApplyTip(tip.action!)}
+                    className="shrink-0 rounded-full bg-white/10 hover:bg-[#1ED760] hover:text-black text-white text-[10px] font-bold px-2.5 py-1 transition cursor-pointer whitespace-nowrap"
+                  >
+                    {tip.action.label}
+                  </button>
+                )}
               </div>
-              <p className="text-[11px] text-[#d4d4d4] leading-relaxed">
-                {tip.detail}
-              </p>
             </li>
           ))}
         </ul>
@@ -368,6 +389,7 @@ export function OverviewTab({
   loading,
   onRefresh,
   onOpenRules,
+  onApplyTip,
 }: OverviewTabProps) {
   const [range, setRange] = useState<RangeMode>('7d');
   const [expandedDomain, setExpandedDomain] = useState<string | null>(null);
@@ -519,10 +541,26 @@ export function OverviewTab({
           <div className="text-2xl font-extrabold tabular-nums tracking-tight">
             {formatHumanDuration(totals?.totalActiveMs ?? 0)}
           </div>
-          <div className="text-[11px] text-[#727272] mt-1.5 tabular-nums">
-            {(totals?.totalVoiceMs ?? 0) > 0
-              ? `+ ${formatHumanDuration(totals!.totalVoiceMs)} Discord voice`
-              : `${range === 'today' ? 'Today' : 'Last 7 days'} · ${formatHumanDuration(totals?.distractingMs ?? 0)} distracting`}
+          <div className="text-[11px] text-[#727272] mt-1.5 tabular-nums flex flex-wrap items-center gap-1.5">
+            <span>
+              {(totals?.totalVoiceMs ?? 0) > 0
+                ? `+ ${formatHumanDuration(totals!.totalVoiceMs)} Discord voice`
+                : `${range === 'today' ? 'Today' : 'Last 7 days'} · ${formatHumanDuration(totals?.distractingMs ?? 0)} distracting`}
+            </span>
+            {range === '7d' &&
+              snapshot?.weekDelta?.distractingDeltaPct !== null &&
+              snapshot?.weekDelta?.distractingDeltaPct !== undefined && (
+                <span
+                  className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                    snapshot.weekDelta.distractingDeltaPct <= 0
+                      ? 'bg-[#1ED760]/15 text-[#1ED760]'
+                      : 'bg-[#EF4444]/15 text-[#FCA5A5]'
+                  }`}
+                >
+                  {snapshot.weekDelta.distractingDeltaPct > 0 ? '+' : ''}
+                  {snapshot.weekDelta.distractingDeltaPct}% drift vs prev 7d
+                </span>
+              )}
           </div>
         </div>
 
@@ -816,7 +854,10 @@ export function OverviewTab({
         <PeakDriftHoursCard
           hourlyDriftMs={snapshot?.hourlyDriftMs ?? new Array<number>(24).fill(0)}
         />
-        <StrategyTipsCard tips={snapshot?.strategyTips ?? []} />
+        <StrategyTipsCard
+          tips={snapshot?.strategyTips ?? []}
+          onApplyTip={onApplyTip}
+        />
       </section>
     </>
   );

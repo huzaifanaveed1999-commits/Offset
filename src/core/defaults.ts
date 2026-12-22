@@ -249,6 +249,8 @@ export const DEFAULT_SETTINGS: UserSettings = {
   activeModeId: 'normal',
   manualModeOverrideUntil: null,
   focusAnchor: '',
+  globalDistractionPoolEnabled: true,
+  globalDistractionLimitSec: 1200,
 };
 
 export function createInitialTrackingState(): ActiveTrackingState {
@@ -265,6 +267,7 @@ export function createInitialTrackingState(): ActiveTrackingState {
     sessionStartedAt: null,
     lastCheckpointAt: null,
     accumulatedMs: 0,
+    sessionDurationMs: 0,
     nextInterruptAt: null,
     effectiveIntervalSec: null,
     snoozeCount: 0,
@@ -272,6 +275,7 @@ export function createInitialTrackingState(): ActiveTrackingState {
     activeInterruptionStage: null,
     pauseUntil: null,
     ruleTimers: {},
+    lastProductiveTab: null,
   };
 }
 

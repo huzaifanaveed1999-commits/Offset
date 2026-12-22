@@ -30,6 +30,22 @@ export function PopupApp() {
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [anchorDraft, setAnchorDraft] = useState('');
   const [anchorLoaded, setAnchorLoaded] = useState(false);
+  const [pendingGuard, setPendingGuard] = useState<{
+    kind: 'pause' | 'intentional';
+    durationMs: number;
+    label: string;
+    remainingSec: number;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!pendingGuard || pendingGuard.remainingSec <= 0) return;
+    const t = window.setTimeout(() => {
+      setPendingGuard((prev) =>
+        prev ? { ...prev, remainingSec: Math.max(0, prev.remainingSec - 1) } : null
+      );
+    }, 1000);
+    return () => window.clearTimeout(t);
+  }, [pendingGuard]);
 
   const loadState = useCallback(async () => {
     try {
@@ -190,10 +206,30 @@ export function PopupApp() {
     state.pauseUntil !== null &&
     state.pauseUntil > now;
 
+  const startGuardedAction = (
+    kind: 'pause' | 'intentional',
+    durationMs: number,
+    label: string
+  ) => {
+    setPauseMenuOpen(false);
+    setPendingGuard({ kind, durationMs, label, remainingSec: 4 });
+  };
+
+  const confirmGuardedAction = async () => {
+    if (!pendingGuard || pendingGuard.remainingSec > 0) return;
+    const action = pendingGuard;
+    setPendingGuard(null);
+    if (action.kind === 'pause') {
+      await handlePause(action.durationMs);
+    } else {
+      await handleIntentionalSession();
+    }
+  };
+
   // Compute live elapsed timer purely client-side without polling SW.
   const liveDeltaMs =
     state?.status === 'tracking' && state.lastCheckpointAt !== null
-      ? Math.max(0, Math.min(120000, now - state.lastCheckpointAt))
+      ? Math.max(0, Math.min(3_600_000, now - state.lastCheckpointAt))
       : 0;
   const elapsedMs = (state?.accumulatedMs ?? 0) + liveDeltaMs;
   const intervalMs = state?.effectiveIntervalSec
@@ -319,14 +355,18 @@ export function PopupApp() {
               <div className="absolute right-0 mt-1.5 w-36 rounded-xl bg-[#242424] border border-white/10 shadow-2xl p-1.5 z-50">
                 <button
                   type="button"
-                  onClick={() => void handlePause(15 * 60 * 1000)}
+                  onClick={() =>
+                    startGuardedAction('pause', 15 * 60 * 1000, 'Pause 15 min')
+                  }
                   className="w-full text-left px-2.5 py-2 rounded-lg text-xs text-[#d4d4d4] hover:bg-white/[0.08] hover:text-white cursor-pointer"
                 >
                   Pause 15 min
                 </button>
                 <button
                   type="button"
-                  onClick={() => void handlePause(60 * 60 * 1000)}
+                  onClick={() =>
+                    startGuardedAction('pause', 60 * 60 * 1000, 'Pause 1 hour')
+                  }
                   className="w-full text-left px-2.5 py-2 rounded-lg text-xs text-[#d4d4d4] hover:bg-white/[0.08] hover:text-white cursor-pointer"
                 >
                   Pause 1 hour
@@ -342,6 +382,34 @@ export function PopupApp() {
         {statusNotice && (
           <div className="rounded-lg bg-[#1ED760]/15 border border-[#1ED760]/30 px-3 py-1.5 text-xs font-medium text-[#1ED760] text-center">
             {statusNotice}
+          </div>
+        )}
+
+        {pendingGuard && (
+          <div className="rounded-xl bg-[#1E1E1E] border border-[#F59E0B]/40 p-3 space-y-2">
+            <div className="text-xs text-[#d4d4d4]">
+              Take a quick breath before choosing{' '}
+              <strong className="text-white">{pendingGuard.label}</strong>.
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={pendingGuard.remainingSec > 0 || busy}
+                onClick={() => void confirmGuardedAction()}
+                className="flex-1 rounded-full bg-[#F59E0B] disabled:bg-[#2A2A2A] disabled:text-[#727272] text-black font-bold text-xs py-1.5 transition cursor-pointer"
+              >
+                {pendingGuard.remainingSec > 0
+                  ? `Confirm in ${pendingGuard.remainingSec}s…`
+                  : `Confirm ${pendingGuard.label}`}
+              </button>
+              <button
+                type="button"
+                onClick={() => setPendingGuard(null)}
+                className="rounded-full bg-[#242424] hover:bg-[#2a2a2a] text-[#b3b3b3] hover:text-white text-xs font-semibold px-3 py-1.5 cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
           </div>
         )}
 
@@ -483,7 +551,13 @@ export function PopupApp() {
                     <button
                       type="button"
                       disabled={busy}
-                      onClick={() => void handleIntentionalSession()}
+                      onClick={() =>
+                        startGuardedAction(
+                          'intentional',
+                          30 * 60 * 1000,
+                          'Intentional (+30m)'
+                        )
+                      }
                       className="w-full py-2 rounded-full bg-[#242424] hover:bg-[#2a2a2a] border border-white/[0.08] text-xs font-semibold text-white transition cursor-pointer"
                     >
                       Intentional Session (+30 min)

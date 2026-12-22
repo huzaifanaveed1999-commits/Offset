@@ -79,10 +79,14 @@ test('loads MV3 extension, configures rule via dashboard, renders Shadow DOM ove
       popupPage.getByRole('button', { name: /Manage Rules/i })
     ).toBeVisible();
 
-    // 2. Verify Dashboard renders and add a 5-second rule for 127.0.0.1
+    // 2. Verify Dashboard renders (Overview default -> navigate to Website Rules) and add a 5-second rule for 127.0.0.1
     const dashPage = await context.newPage();
     dashPage.on('pageerror', (e) => consoleErrors.push(e.message));
     await dashPage.goto(`chrome-extension://${extensionId}/dashboard.html`);
+    await expect(
+      dashPage.getByRole('heading', { name: 'Overview' })
+    ).toBeVisible();
+    await dashPage.getByRole('button', { name: 'Website Rules' }).click();
     await expect(
       dashPage.getByRole('heading', { name: 'Website Rules' })
     ).toBeVisible();

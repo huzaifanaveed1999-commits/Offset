@@ -33,6 +33,7 @@ export default defineBackground(() => {
     tabId: number;
     windowId: number;
     url?: string;
+    title?: string;
     audible?: boolean;
   } | null> {
     try {
@@ -50,6 +51,7 @@ export default defineBackground(() => {
         tabId: tab.id,
         windowId: win.id,
         url: tab.url,
+        title: tab.title,
         audible: Boolean(tab.audible),
       };
     } catch {
@@ -135,6 +137,25 @@ export default defineBackground(() => {
     }
   }
 
+  async function returnToTab(
+    targetTabId: number,
+    currentTabId: number,
+    _domain: string
+  ): Promise<boolean> {
+    try {
+      const targetTab = await chrome.tabs.get(targetTabId);
+      if (targetTab.id === undefined) return false;
+      await chrome.tabs.update(targetTab.id, { active: true });
+      await chrome.windows.update(targetTab.windowId, { focused: true });
+      if (currentTabId !== targetTab.id) {
+        await chrome.tabs.remove(currentTabId).catch(() => undefined);
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   const engine = new TrackerEngine({
     storage,
     clock: { now: () => Date.now() },
@@ -153,6 +174,7 @@ export default defineBackground(() => {
       showFallbackNotification,
       leaveTab,
       openBreakPage,
+      returnToTab,
     },
     tabInspector: {
       getActiveFocusedTab,
@@ -173,10 +195,23 @@ export default defineBackground(() => {
     });
   }
 
+  async function cleanupOrphanVoiceSession(): Promise<void> {
+    const voice = await getVoiceSession();
+    if (!voice) return;
+    const tab = await chrome.tabs.get(voice.tabId).catch(() => null);
+    const isStillDiscord = Boolean(
+      tab?.url && /^https?:\/\/([^/]+\.)?discord\.com(\/|$)/i.test(tab.url)
+    );
+    if (!tab || !isStillDiscord) {
+      await flushVoiceSession(voice.lastCheckpointAt, { close: true });
+    }
+  }
+
   // Register ALL listeners synchronously per MV3 requirements.
   chrome.runtime.onInstalled.addListener(() => {
     ensureHeartbeatAlarm();
     void enqueue(async () => {
+      await cleanupOrphanVoiceSession();
       await engine.onBrowserStartup();
     });
   });
@@ -184,6 +219,7 @@ export default defineBackground(() => {
   chrome.runtime.onStartup.addListener(() => {
     ensureHeartbeatAlarm();
     void enqueue(async () => {
+      await cleanupOrphanVoiceSession();
       await engine.onBrowserStartup();
     });
   });
@@ -200,6 +236,7 @@ export default defineBackground(() => {
         tabId: tab.id,
         windowId: activeInfo.windowId,
         url: tab.url,
+        title: tab.title,
         focused: true,
       });
     });
@@ -208,6 +245,10 @@ export default defineBackground(() => {
   chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     if (!changeInfo.url) return;
     void enqueue(async () => {
+      // Close Discord voice session if that tab navigated away from discord.com.
+      if (!/^https?:\/\/([^/]+\.)?discord\.com(\/|$)/i.test(changeInfo.url!)) {
+        await flushVoiceSession(Date.now(), { close: true, onlyTabId: tabId });
+      }
       if (!tab.active) return;
       const win = await chrome.windows.get(tab.windowId).catch(() => null);
       if (!win || !win.focused) return;
@@ -215,6 +256,7 @@ export default defineBackground(() => {
         tabId,
         windowId: tab.windowId,
         url: changeInfo.url,
+        title: tab.title,
         focused: true,
       });
     });
@@ -361,6 +403,7 @@ export default defineBackground(() => {
     'PAUSE_MONITORING',
     'RESUME_MONITORING',
     'ADD_TEMP_EXCEPTION',
+    'JUMP_TO_PRODUCTIVE_TAB',
     'RULES_UPDATED',
     'SET_FOCUS_ANCHOR',
   ]);
@@ -397,6 +440,7 @@ export default defineBackground(() => {
             return storage.getTodayStats(getLocalDateKey(Date.now()));
           case 'GET_OVERVIEW_STATS': {
             const now = Date.now();
+            await flushVoiceSession(now);
             const state = await storage.getTrackingState();
             const liveExtra =
               state.status === 'tracking' &&
@@ -423,9 +467,28 @@ export default defineBackground(() => {
             const exception = await engine.addTempException(
               message.domain,
               message.durationMs,
-              message.reason
+              message.reason,
+              message.urlPattern
             );
             return { exception };
+          }
+          case 'JUMP_TO_PRODUCTIVE_TAB': {
+            const state = await storage.getTrackingState();
+            const target = state.lastProductiveTab;
+            if (!target) return { ok: false };
+            const currentTabId = sender.tab?.id;
+            try {
+              const tab = await chrome.tabs.get(target.tabId);
+              if (tab.id === undefined) return { ok: false };
+              await chrome.tabs.update(tab.id, { active: true });
+              await chrome.windows.update(tab.windowId, { focused: true });
+              if (currentTabId !== undefined && currentTabId !== tab.id) {
+                await chrome.tabs.remove(currentTabId).catch(() => undefined);
+              }
+              return { ok: true, domain: target.domain };
+            } catch {
+              return { ok: false };
+            }
           }
           case 'RULES_UPDATED':
             await engine.onRulesUpdated();
@@ -457,6 +520,7 @@ export default defineBackground(() => {
               action: message.action,
               intentTag: message.intentTag,
               customDurationSec: message.customDurationSec,
+              returnToProductiveTab: message.returnToProductiveTab,
             });
         }
       };

@@ -20,8 +20,22 @@ export default defineContentScript({
   async main(ctx) {
     let activeUi: ShadowRootContentScriptUi<Root> | null = null;
     let activeInterruptionId: string | null = null;
+    let tamperObserver: MutationObserver | null = null;
+    let remountTimer: number | null = null;
+
+    function clearTamperGuard() {
+      if (tamperObserver) {
+        tamperObserver.disconnect();
+        tamperObserver = null;
+      }
+      if (remountTimer !== null) {
+        window.clearTimeout(remountTimer);
+        remountTimer = null;
+      }
+    }
 
     function unmountCurrent() {
+      clearTamperGuard();
       if (activeUi) {
         activeUi.remove();
         activeUi = null;
@@ -50,7 +64,11 @@ export default defineContentScript({
 
           const handleAction = (
             action: InterruptionAction,
-            opts?: { intentTag?: string; customDurationSec?: number }
+            opts?: {
+              intentTag?: string;
+              customDurationSec?: number;
+              returnToProductiveTab?: boolean;
+            }
           ) => {
             void chrome.runtime.sendMessage({
               type: 'INTERRUPTION_ACTION',
@@ -58,6 +76,7 @@ export default defineContentScript({
               action,
               intentTag: opts?.intentTag,
               customDurationSec: opts?.customDurationSec,
+              returnToProductiveTab: opts?.returnToProductiveTab,
             });
             unmountCurrent();
           };
@@ -74,6 +93,27 @@ export default defineContentScript({
 
       activeUi = ui;
       ui.mount();
+
+      // Re-mount if host page or DevTools deletes the shadow host while active.
+      if (typeof MutationObserver !== 'undefined') {
+        tamperObserver = new MutationObserver(() => {
+          if (
+            activeInterruptionId === payload.interruptionId &&
+            !document.querySelector('offset-interruption') &&
+            remountTimer === null
+          ) {
+            remountTimer = window.setTimeout(() => {
+              remountTimer = null;
+              if (activeInterruptionId === payload.interruptionId) {
+                activeUi = null;
+                activeInterruptionId = null;
+                void mountOverlay(payload);
+              }
+            }, 250);
+          }
+        });
+        tamperObserver.observe(document.documentElement, { childList: true });
+      }
     }
 
     const onMessage = (
@@ -113,11 +153,15 @@ export default defineContentScript({
 
       const isDiscordVoiceConnected = (): boolean => {
         const disconnectBtn = document.querySelector(
-          'button[aria-label="Disconnect"], button[aria-label*="Disconnect" i]'
+          'button[aria-label*="Disconnect" i]'
         );
         if (disconnectBtn) return true;
+        const rtcClassEl = document.querySelector(
+          '[class*="rtcConnectionStatus" i], [class*="rtcConnectionQuality" i]'
+        );
+        if (rtcClassEl) return true;
         const rtcEl = document.querySelector(
-          '[aria-label*="Voice Connected" i], [class*="connection"] [class*="inner"]'
+          '[aria-label*="Voice Connected" i], [class*="connection" i] [class*="inner" i]'
         );
         if (rtcEl && /voice connected|rtc connected/i.test(rtcEl.textContent ?? '')) {
           return true;

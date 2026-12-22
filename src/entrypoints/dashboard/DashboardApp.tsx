@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
+  CalendarClock,
   Download,
   Globe,
   Pause,
@@ -14,10 +15,15 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import type { OverviewSnapshot } from '@/core/analytics/rollups';
 import type {
+  OverviewSnapshot,
+  StrategyTipAction,
+} from '@/core/analytics/rollups';
+import type {
+  CategoryPolarity,
   ConfigBundle,
   InterruptionStyle,
+  ScheduleRule,
   UserSettings,
   WebsiteRule,
 } from '@/core/types';
@@ -28,7 +34,9 @@ import { sendToBackground } from '@/messaging/protocol';
 import { OffsetLogo } from '@/ui/OffsetLogo';
 import { OverviewTab } from './OverviewTab';
 
-type NavSection = 'overview' | 'rules' | 'settings';
+type NavSection = 'overview' | 'rules' | 'schedules' | 'settings';
+
+const DAY_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
 
 const STYLE_LABELS: Record<InterruptionStyle, string> = {
   ladder: 'Escalating Ladder',
@@ -113,6 +121,19 @@ export function DashboardApp() {
     fileName: string;
     bundle: ConfigBundle;
   } | null>(null);
+  const [scheduleDraft, setScheduleDraft] = useState<{
+    name: string;
+    modeId: string;
+    daysOfWeek: number[];
+    startTime: string;
+    endTime: string;
+  }>({
+    name: 'Deep Work Block',
+    modeId: 'focus',
+    daysOfWeek: [1, 2, 3, 4, 5],
+    startTime: '09:00',
+    endTime: '13:00',
+  });
 
   const notify = (msg: string) => {
     setToast(msg);
@@ -397,6 +418,104 @@ export function DashboardApp() {
     notify('Cleared local browsing history');
   };
 
+  const handleAddSchedule = async (preset?: {
+    name: string;
+    modeId: string;
+    daysOfWeek: number[];
+    startTime: string;
+    endTime: string;
+  }) => {
+    if (!config) return;
+    const src = preset ?? scheduleDraft;
+    if (!src.name.trim() || src.daysOfWeek.length === 0) {
+      notify('Enter a schedule name and pick at least one day');
+      return;
+    }
+    const created: ScheduleRule = {
+      id: `sched-${crypto.randomUUID().slice(0, 8)}`,
+      name: src.name.trim(),
+      modeId: src.modeId,
+      daysOfWeek: [...src.daysOfWeek].sort(),
+      startTime: src.startTime,
+      endTime: src.endTime,
+      enabled: true,
+      priority: config.schedules.length + 1,
+    };
+    await repo.saveSchedules([...config.schedules, created]);
+    await sendToBackground({ type: 'RULES_UPDATED' });
+    await loadConfig();
+    notify(`Added schedule "${created.name}"`);
+  };
+
+  const handleToggleSchedule = async (sched: ScheduleRule) => {
+    if (!config) return;
+    const updated = config.schedules.map((s) =>
+      s.id === sched.id ? { ...s, enabled: !s.enabled } : s
+    );
+    await repo.saveSchedules(updated);
+    await sendToBackground({ type: 'RULES_UPDATED' });
+    await loadConfig();
+  };
+
+  const handleDeleteSchedule = async (sched: ScheduleRule) => {
+    if (!config) return;
+    const updated = config.schedules.filter((s) => s.id !== sched.id);
+    await repo.saveSchedules(updated);
+    await sendToBackground({ type: 'RULES_UPDATED' });
+    await loadConfig();
+    notify(`Removed schedule "${sched.name}"`);
+  };
+
+  const handleSetCategoryPolarity = async (
+    categoryId: string,
+    polarity: CategoryPolarity
+  ) => {
+    if (!config) return;
+    const updated = config.categories.map((c) =>
+      c.id === categoryId ? { ...c, polarity } : c
+    );
+    await repo.saveCategories(updated);
+    await sendToBackground({ type: 'RULES_UPDATED' });
+    await Promise.all([loadConfig(), loadOverview()]);
+    notify(`Updated category polarity to ${polarity}`);
+  };
+
+  const handleApplyTip = async (action: StrategyTipAction) => {
+    if (!config) return;
+    if (action.type === 'tighten_rule') {
+      const updated = config.rules.map((r) =>
+        r.domain === action.domain && !r.urlPattern
+          ? {
+              ...r,
+              intervalSec: Math.min(r.intervalSec, action.newIntervalSec),
+              updatedAt: Date.now(),
+            }
+          : r
+      );
+      await repo.saveRules(updated);
+      await sendToBackground({ type: 'RULES_UPDATED' });
+      await loadConfig();
+      notify(`Tightened ${action.domain} to ${Math.round(action.newIntervalSec / 60)}m`);
+      return;
+    }
+    if (action.type === 'create_night_schedule') {
+      const startTime = `${String(action.startHour).padStart(2, '0')}:00`;
+      const endHour = (action.startHour + 2) % 24;
+      const endTime = `${String(endHour).padStart(2, '0')}:00`;
+      await handleAddSchedule({
+        name: `Auto-Focus (${startTime}–${endTime})`,
+        modeId: 'focus',
+        daysOfWeek: [0, 1, 2, 3, 4, 5, 6],
+        startTime,
+        endTime,
+      });
+      return;
+    }
+    if (action.type === 'switch_mode') {
+      await handleModeSwitch(action.modeId);
+    }
+  };
+
   const modeColor = activeMode?.color ?? '#1ED760';
 
   return (
@@ -440,6 +559,18 @@ export function DashboardApp() {
             >
               <Globe className="w-4 h-4" />
               <span>Website Rules</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setNav('schedules')}
+              className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-semibold transition cursor-pointer ${
+                nav === 'schedules'
+                  ? 'bg-[#242424] text-white'
+                  : 'text-[#b3b3b3] hover:text-white hover:bg-white/[0.04]'
+              }`}
+            >
+              <CalendarClock className="w-4 h-4" />
+              <span>Schedules</span>
             </button>
             <button
               type="button"
@@ -548,7 +679,255 @@ export function DashboardApp() {
               loading={overviewLoading}
               onRefresh={() => void loadOverview()}
               onOpenRules={() => setNav('rules')}
+              onApplyTip={(action) => void handleApplyTip(action)}
             />
+          ) : nav === 'schedules' ? (
+            <>
+              <header className="mb-8">
+                <h1 className="text-3xl font-extrabold tracking-tight">
+                  Schedules
+                </h1>
+                <p className="text-sm text-[#b3b3b3] mt-1">
+                  Automatically switch Focus Modes at your peak drift hours or
+                  study blocks.
+                </p>
+              </header>
+
+              <div className="space-y-6 max-w-3xl">
+                {/* Quick Presets */}
+                <div className="flex flex-wrap gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleAddSchedule({
+                        name: 'Morning Deep Work',
+                        modeId: 'focus',
+                        daysOfWeek: [1, 2, 3, 4, 5],
+                        startTime: '09:00',
+                        endTime: '13:00',
+                      })
+                    }
+                    className="inline-flex items-center gap-2 rounded-full bg-[#242424] hover:bg-[#2a2a2a] border border-white/10 px-4 py-2 text-xs font-semibold text-white cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5 text-[#1ED760]" />
+                    Morning Deep Work (09:00–13:00 Focus)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleAddSchedule({
+                        name: 'Late-Night Guard',
+                        modeId: 'focus',
+                        daysOfWeek: [0, 1, 2, 3, 4, 5, 6],
+                        startTime: '22:00',
+                        endTime: '02:00',
+                      })
+                    }
+                    className="inline-flex items-center gap-2 rounded-full bg-[#242424] hover:bg-[#2a2a2a] border border-white/10 px-4 py-2 text-xs font-semibold text-white cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5 text-[#6366F1]" />
+                    Late-Night Guard (22:00–02:00 Focus)
+                  </button>
+                </div>
+
+                {/* Inline Creator */}
+                <div className="rounded-2xl bg-[#181818] border border-white/[0.07] p-6 space-y-4">
+                  <h2 className="text-base font-bold">Create Schedule</h2>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <label className="block">
+                      <span className="text-xs font-semibold text-[#b3b3b3] block mb-1.5">
+                        Name
+                      </span>
+                      <input
+                        type="text"
+                        value={scheduleDraft.name}
+                        onChange={(e) =>
+                          setScheduleDraft({
+                            ...scheduleDraft,
+                            name: e.target.value,
+                          })
+                        }
+                        className="w-full rounded-lg bg-[#242424] border border-white/10 px-3 py-2 text-sm text-white"
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="text-xs font-semibold text-[#b3b3b3] block mb-1.5">
+                        Focus Mode
+                      </span>
+                      <select
+                        value={scheduleDraft.modeId}
+                        onChange={(e) =>
+                          setScheduleDraft({
+                            ...scheduleDraft,
+                            modeId: e.target.value,
+                          })
+                        }
+                        className="w-full rounded-lg bg-[#242424] border border-white/10 px-3 py-2 text-sm text-white"
+                      >
+                        {config?.modes.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.name} ({m.globalIntervalMultiplier}×)
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="block">
+                      <span className="text-xs font-semibold text-[#b3b3b3] block mb-1.5">
+                        Start Time
+                      </span>
+                      <input
+                        type="time"
+                        value={scheduleDraft.startTime}
+                        onChange={(e) =>
+                          setScheduleDraft({
+                            ...scheduleDraft,
+                            startTime: e.target.value,
+                          })
+                        }
+                        className="w-full rounded-lg bg-[#242424] border border-white/10 px-3 py-2 text-sm text-white tabular-nums"
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="text-xs font-semibold text-[#b3b3b3] block mb-1.5">
+                        End Time
+                      </span>
+                      <input
+                        type="time"
+                        value={scheduleDraft.endTime}
+                        onChange={(e) =>
+                          setScheduleDraft({
+                            ...scheduleDraft,
+                            endTime: e.target.value,
+                          })
+                        }
+                        className="w-full rounded-lg bg-[#242424] border border-white/10 px-3 py-2 text-sm text-white tabular-nums"
+                      />
+                    </label>
+                  </div>
+
+                  <div>
+                    <span className="text-xs font-semibold text-[#b3b3b3] block mb-2">
+                      Days
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {DAY_LABELS.map((label, dayIdx) => {
+                        const active = scheduleDraft.daysOfWeek.includes(dayIdx);
+                        return (
+                          <button
+                            key={label}
+                            type="button"
+                            onClick={() =>
+                              setScheduleDraft((prev) => ({
+                                ...prev,
+                                daysOfWeek: active
+                                  ? prev.daysOfWeek.filter((d) => d !== dayIdx)
+                                  : [...prev.daysOfWeek, dayIdx],
+                              }))
+                            }
+                            className={`px-3 py-1.5 rounded-full text-xs font-semibold transition cursor-pointer ${
+                              active
+                                ? 'bg-[#1ED760] text-black'
+                                : 'bg-[#242424] text-[#b3b3b3] hover:text-white'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleAddSchedule()}
+                    className="rounded-full bg-[#1ED760] hover:bg-[#1FDF64] text-black font-bold text-sm px-5 py-2.5 cursor-pointer"
+                  >
+                    Add Schedule
+                  </button>
+                </div>
+
+                {/* Existing Schedules */}
+                <div className="rounded-2xl bg-[#181818] border border-white/[0.07] overflow-hidden">
+                  {(!config?.schedules || config.schedules.length === 0) ? (
+                    <div className="px-6 py-12 text-center">
+                      <p className="text-sm font-semibold text-white mb-1">
+                        No schedules yet
+                      </p>
+                      <p className="text-xs text-[#b3b3b3]">
+                        Add a preset above or create a custom focus window.
+                      </p>
+                    </div>
+                  ) : (
+                    <ul className="divide-y divide-white/[0.05]">
+                      {config.schedules.map((sched) => {
+                        const mode = config.modes.find(
+                          (m) => m.id === sched.modeId
+                        );
+                        return (
+                          <li
+                            key={sched.id}
+                            className="flex flex-wrap items-center justify-between gap-4 px-5 py-4"
+                          >
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2">
+                                <span className="font-semibold text-sm text-white">
+                                  {sched.name}
+                                </span>
+                                <span className="inline-flex items-center gap-1 rounded-full bg-white/[0.06] px-2 py-0.5 text-[11px] text-[#d4d4d4]">
+                                  <span
+                                    className="w-1.5 h-1.5 rounded-full"
+                                    style={{
+                                      backgroundColor: mode?.color ?? '#1ED760',
+                                    }}
+                                  />
+                                  {mode?.name ?? sched.modeId}
+                                </span>
+                              </div>
+                              <div className="text-xs text-[#b3b3b3] mt-1 tabular-nums">
+                                {sched.startTime} – {sched.endTime} ·{' '}
+                                {sched.daysOfWeek
+                                  .map((d) => DAY_LABELS[d] ?? d)
+                                  .join(', ')}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-3">
+                              <button
+                                type="button"
+                                role="switch"
+                                aria-checked={sched.enabled}
+                                aria-label={`Toggle ${sched.name}`}
+                                onClick={() => void handleToggleSchedule(sched)}
+                                className={`w-9 h-5 rounded-full p-0.5 transition cursor-pointer ${
+                                  sched.enabled
+                                    ? 'bg-[#1ED760]'
+                                    : 'bg-[#3a3a3a]'
+                                }`}
+                              >
+                                <span
+                                  className={`block w-4 h-4 rounded-full bg-white shadow transition-transform ${
+                                    sched.enabled
+                                      ? 'translate-x-4'
+                                      : 'translate-x-0'
+                                  }`}
+                                />
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={`Delete ${sched.name}`}
+                                onClick={() => void handleDeleteSchedule(sched)}
+                                className="p-2 rounded-full text-[#b3b3b3] hover:text-[#EF4444] hover:bg-[#EF4444]/10 transition cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </div>
+              </div>
+            </>
           ) : nav === 'rules' ? (
             <>
               <header className="flex flex-wrap items-end justify-between gap-4 mb-8">
@@ -877,6 +1256,61 @@ export function DashboardApp() {
                       />
                     </label>
 
+                    <div className="pt-3 border-t border-white/[0.06] space-y-3">
+                      <label className="flex items-center justify-between gap-4 cursor-pointer">
+                        <div>
+                          <div className="text-sm font-semibold text-white">
+                            Cross-site distraction pool (Anti-Whack-a-Mole)
+                          </div>
+                          <div className="text-xs text-[#b3b3b3]">
+                            Check in once combined distracting time hits this
+                            limit, even if you hop between sites.
+                          </div>
+                        </div>
+                        <input
+                          type="checkbox"
+                          checked={
+                            settingsDraft.globalDistractionPoolEnabled !== false
+                          }
+                          onChange={(e) =>
+                            setSettingsDraft({
+                              ...settingsDraft,
+                              globalDistractionPoolEnabled: e.target.checked,
+                            })
+                          }
+                          className="w-4 h-4 accent-[#1ED760]"
+                        />
+                      </label>
+                      {settingsDraft.globalDistractionPoolEnabled !== false && (
+                        <label className="block max-w-xs">
+                          <span className="text-xs font-semibold text-[#b3b3b3] block mb-1.5">
+                            Combined Distraction Limit (minutes)
+                          </span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={240}
+                            value={Math.max(
+                              1,
+                              Math.round(
+                                (settingsDraft.globalDistractionLimitSec ??
+                                  1200) / 60
+                              )
+                            )}
+                            onChange={(e) =>
+                              setSettingsDraft({
+                                ...settingsDraft,
+                                globalDistractionLimitSec:
+                                  Math.max(1, Number(e.target.value) || 20) *
+                                  60,
+                              })
+                            }
+                            className="w-full rounded-lg bg-[#242424] border border-white/10 px-3 py-2 text-sm text-white tabular-nums"
+                          />
+                        </label>
+                      )}
+                    </div>
+
                     <div className="pt-2">
                       <button
                         type="submit"
@@ -885,6 +1319,70 @@ export function DashboardApp() {
                         Save Settings
                       </button>
                     </div>
+                  </div>
+
+                  {/* Category Polarity Card */}
+                  <div className="rounded-2xl bg-[#181818] border border-white/[0.07] p-6 space-y-4">
+                    <div>
+                      <h2 className="text-base font-bold">Category Polarity</h2>
+                      <p className="text-xs text-[#b3b3b3] mt-0.5">
+                        Decide how each category counts in charts and the
+                        cross-site distraction pool (e.g. set Communication to
+                        Distracting if Discord pulls focus).
+                      </p>
+                    </div>
+                    <ul className="divide-y divide-white/[0.05]">
+                      {config?.categories
+                        .filter((c) => c.id !== 'neutral')
+                        .map((cat) => (
+                          <li
+                            key={cat.id}
+                            className="flex flex-wrap items-center justify-between gap-3 py-3"
+                          >
+                            <span className="inline-flex items-center gap-2 text-sm font-semibold text-white">
+                              <span
+                                className="w-2.5 h-2.5 rounded-full"
+                                style={{ backgroundColor: cat.color }}
+                              />
+                              {cat.name}
+                            </span>
+                            <div className="inline-flex rounded-full bg-[#121212] border border-white/[0.08] p-0.5">
+                              {(
+                                [
+                                  'productive',
+                                  'neutral',
+                                  'distracting',
+                                ] as CategoryPolarity[]
+                              ).map((pol) => {
+                                const selected = cat.polarity === pol;
+                                return (
+                                  <button
+                                    key={pol}
+                                    type="button"
+                                    onClick={() =>
+                                      void handleSetCategoryPolarity(
+                                        cat.id,
+                                        pol
+                                      )
+                                    }
+                                    className={`px-2.5 py-1 rounded-full text-[11px] font-semibold capitalize transition cursor-pointer ${
+                                      selected
+                                        ? pol === 'productive'
+                                          ? 'bg-[#1ED760] text-black'
+                                          : pol === 'distracting'
+                                            ? 'bg-[#EF4444] text-white'
+                                            : 'bg-[#F59E0B] text-black'
+                                        : 'text-[#b3b3b3] hover:text-white'
+                                    }`}
+                                  >
+                                    {pol}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </li>
+                        ))}
+                    </ul>
                   </div>
 
                   {/* Privacy & Data Controls */}
@@ -1194,6 +1692,26 @@ export function DashboardApp() {
                     </option>
                   ))}
                 </select>
+              </label>
+
+              <label className="flex items-center justify-between gap-4 pt-2 border-t border-white/[0.06] cursor-pointer">
+                <div>
+                  <div className="text-xs font-semibold text-white">
+                    Keep counting while playing audio
+                  </div>
+                  <div className="text-[11px] text-[#727272]">
+                    Prevents idle pauses while watching videos or listening on
+                    this site.
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={form.trackWhenAudible}
+                  onChange={(e) =>
+                    setForm({ ...form, trackWhenAudible: e.target.checked })
+                  }
+                  className="w-4 h-4 accent-[#1ED760]"
+                />
               </label>
 
               <div className="mt-auto pt-6 flex items-center justify-end gap-3 border-t border-white/[0.08]">

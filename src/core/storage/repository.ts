@@ -52,6 +52,8 @@ export interface StorageRepository {
   getConfig(): Promise<ConfigBundle>;
   replaceConfig(bundle: ConfigBundle): Promise<void>;
   saveRules(rules: WebsiteRule[]): Promise<void>;
+  saveSchedules(schedules: ScheduleRule[]): Promise<void>;
+  saveCategories(categories: Category[]): Promise<void>;
   saveSettings(settings: UserSettings): Promise<void>;
   saveTempExceptions(exceptions: TempException[]): Promise<void>;
   getTrackingState(): Promise<ActiveTrackingState>;
@@ -261,6 +263,14 @@ export class ChromeStorageRepository implements StorageRepository {
     await chrome.storage.local.set({ [STORAGE_KEYS.rules]: rules });
   }
 
+  async saveSchedules(schedules: ScheduleRule[]): Promise<void> {
+    await chrome.storage.local.set({ [STORAGE_KEYS.schedules]: schedules });
+  }
+
+  async saveCategories(categories: Category[]): Promise<void> {
+    await chrome.storage.local.set({ [STORAGE_KEYS.categories]: categories });
+  }
+
   async saveSettings(settings: UserSettings): Promise<void> {
     await chrome.storage.local.set({ [STORAGE_KEYS.settings]: settings });
   }
@@ -369,15 +379,18 @@ export class ChromeStorageRepository implements StorageRepository {
     liveExtra?: LiveExtraMs
   ): Promise<OverviewSnapshot> {
     const todayKey = getLocalDateKey(nowMs);
-    const dateKeys = getRecentDateKeys(days, nowMs);
+    const allDateKeys = getRecentDateKeys(days * 2, nowMs);
+    const previousDateKeys = allDateKeys.slice(0, days);
+    const dateKeys = allDateKeys.slice(days);
     const [config, sessions, events] = await Promise.all([
       this.getConfig(),
-      this.getUsageSessionsByDateRange(dateKeys),
-      this.getInterruptionEventsByDateRange(dateKeys),
+      this.getUsageSessionsByDateRange(allDateKeys),
+      this.getInterruptionEventsByDateRange(allDateKeys),
     ]);
 
     const snapshot = buildOverviewSnapshot({
       dateKeys,
+      previousDateKeys,
       todayKey,
       categories: config.categories,
       sessions,
@@ -424,6 +437,10 @@ export class ChromeStorageRepository implements StorageRepository {
         await this.db.dailySummaries.clear();
       }
     );
+    await chrome.storage.local.remove([
+      STORAGE_KEYS.ruleTimers,
+      'offset:discordVoice',
+    ]);
   }
 }
 
@@ -464,6 +481,14 @@ export class InMemoryStorageRepository implements StorageRepository {
 
   async saveRules(rules: WebsiteRule[]): Promise<void> {
     this.config.rules = structuredClone(rules);
+  }
+
+  async saveSchedules(schedules: ScheduleRule[]): Promise<void> {
+    this.config.schedules = structuredClone(schedules);
+  }
+
+  async saveCategories(categories: Category[]): Promise<void> {
+    this.config.categories = structuredClone(categories);
   }
 
   async saveSettings(settings: UserSettings): Promise<void> {
@@ -547,14 +572,17 @@ export class InMemoryStorageRepository implements StorageRepository {
     liveExtra?: LiveExtraMs
   ): Promise<OverviewSnapshot> {
     const todayKey = getLocalDateKey(nowMs);
-    const dateKeys = getRecentDateKeys(days, nowMs);
+    const allDateKeys = getRecentDateKeys(days * 2, nowMs);
+    const previousDateKeys = allDateKeys.slice(0, days);
+    const dateKeys = allDateKeys.slice(days);
     const [sessions, events] = await Promise.all([
-      this.getUsageSessionsByDateRange(dateKeys),
-      this.getInterruptionEventsByDateRange(dateKeys),
+      this.getUsageSessionsByDateRange(allDateKeys),
+      this.getInterruptionEventsByDateRange(allDateKeys),
     ]);
 
     const snapshot = buildOverviewSnapshot({
       dateKeys,
+      previousDateKeys,
       todayKey,
       categories: this.config.categories,
       sessions,
@@ -598,5 +626,6 @@ export class InMemoryStorageRepository implements StorageRepository {
     await this.db.usageSessions.clear();
     await this.db.interruptionEvents.clear();
     await this.db.dailySummaries.clear();
+    this.trackingState.ruleTimers = {};
   }
 }

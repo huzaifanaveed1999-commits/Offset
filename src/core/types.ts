@@ -144,6 +144,8 @@ export interface UserSettings {
   activeModeId: string;
   manualModeOverrideUntil: number | null;
   focusAnchor?: string;
+  globalDistractionPoolEnabled?: boolean;
+  globalDistractionLimitSec?: number;
 }
 
 export type TrackingStatus = 'tracking' | 'idle' | 'unfocused' | 'paused';
@@ -155,6 +157,15 @@ export interface RuleTimerState {
   snoozeCount: number;
   lastActiveAt: number;
   leftAt?: number;
+}
+
+export interface ProductiveTabRef {
+  tabId: number;
+  windowId: number;
+  domain: string;
+  title?: string;
+  url: string;
+  updatedAt: number;
 }
 
 export interface ActiveTrackingState {
@@ -170,6 +181,7 @@ export interface ActiveTrackingState {
   sessionStartedAt: number | null;
   lastCheckpointAt: number | null;
   accumulatedMs: number;
+  sessionDurationMs?: number;
   nextInterruptAt: number | null;
   effectiveIntervalSec: number | null;
   snoozeCount: number;
@@ -177,6 +189,7 @@ export interface ActiveTrackingState {
   activeInterruptionStage: OverlayStage | 'notification' | null;
   pauseUntil: number | null;
   ruleTimers?: Record<string, RuleTimerState>;
+  lastProductiveTab?: ProductiveTabRef | null;
 }
 
 export interface ResolvedRule {
@@ -219,6 +232,8 @@ export interface ShowInterruptionPayload {
   modeName: string;
   modeColor: string;
   focusAnchor?: string;
+  returnTab?: { tabId: number; domain: string; title?: string } | null;
+  triggeredByGlobalPool?: boolean;
 }
 
 export interface InterruptionActionPayload {
@@ -226,6 +241,7 @@ export interface InterruptionActionPayload {
   action: InterruptionAction;
   intentTag?: string;
   customDurationSec?: number;
+  returnToProductiveTab?: boolean;
 }
 
 export interface ConfigBundle {

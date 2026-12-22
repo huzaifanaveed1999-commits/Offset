@@ -21,11 +21,37 @@ export interface OutcomeCounts {
   dismissedCount: number;
 }
 
+export type StrategyTipAction =
+  | {
+      type: 'tighten_rule';
+      domain: string;
+      newIntervalSec: number;
+      label: string;
+    }
+  | {
+      type: 'create_night_schedule';
+      startHour: number;
+      label: string;
+    }
+  | {
+      type: 'switch_mode';
+      modeId: string;
+      label: string;
+    };
+
 export interface StrategyTip {
   id: string;
   tone: 'warning' | 'insight' | 'positive';
   title: string;
   detail: string;
+  action?: StrategyTipAction;
+}
+
+export interface WeekOverWeekDelta {
+  prevDistractingMs: number;
+  prevProductiveMs: number;
+  distractingDeltaPct: number | null;
+  leaveRateDeltaPts: number | null;
 }
 
 export interface OverviewTotals {
@@ -60,6 +86,8 @@ export interface OverviewSnapshot {
   intentBreakdown: Record<string, number>;
   /** Local rule-tuning insights generated from actual 7-day behavior. */
   strategyTips: StrategyTip[];
+  /** Week-over-week comparison against the prior equivalent window. */
+  weekDelta: WeekOverWeekDelta;
 }
 
 export function createEmptyDailySummary(dateKey: string): DailySummary {
@@ -363,6 +391,12 @@ function generateStrategyTips(params: {
       tone: 'warning',
       title: `Tighten ${highSnooze.domain}`,
       detail: `You continued past ${snoozePct}% of check-ins on ${highSnooze.domain} (${highSnooze.interruptions} total). Lowering the initial interval or reducing max snoozes helps break autopilot.`,
+      action: {
+        type: 'tighten_rule',
+        domain: highSnooze.domain,
+        newIntervalSec: 180,
+        label: 'Set 3m check-in',
+      },
     });
   }
 
@@ -408,6 +442,11 @@ function generateStrategyTips(params: {
       tone: 'insight',
       title: `Peak distraction window: ${startLabel}–${endLabel}`,
       detail: `${formatHumanDuration(peakMs)} of distracting time started in this hour. Try switching to Focus Mode right before ${startLabel}.`,
+      action: {
+        type: 'create_night_schedule',
+        startHour: peakHour,
+        label: `Auto-Focus at ${startLabel}`,
+      },
     });
   }
 
@@ -421,6 +460,11 @@ function generateStrategyTips(params: {
       tone: 'insight',
       title: `Frequent quick-checks on ${fragmented.domain}`,
       detail: `${fragmented.visitCount} short visits this week. Quick peeks fragment deep focus even when total minutes look low.`,
+      action: {
+        type: 'switch_mode',
+        modeId: 'focus',
+        label: 'Switch to Focus Mode',
+      },
     });
   }
 
@@ -439,13 +483,22 @@ function generateStrategyTips(params: {
 
 export function buildOverviewSnapshot(params: {
   dateKeys: string[];
+  previousDateKeys?: string[];
   todayKey: string;
   categories: Category[];
   sessions: UsageSession[];
   events: InterruptionEvent[];
   liveExtra?: LiveExtraMs;
 }): OverviewSnapshot {
-  const { dateKeys, todayKey, categories, sessions, events, liveExtra } = params;
+  const {
+    dateKeys,
+    previousDateKeys = [],
+    todayKey,
+    categories,
+    sessions,
+    events,
+    liveExtra,
+  } = params;
 
   const sessionsByDate = new Map<string, UsageSession[]>();
   for (const s of sessions) {
@@ -495,6 +548,40 @@ export function buildOverviewSnapshot(params: {
     hourlyDriftMs,
   });
 
+  const prevSeries = previousDateKeys.map((key) =>
+    buildDailySummary(
+      key,
+      categories,
+      sessionsByDate.get(key) ?? [],
+      eventsByDate.get(key) ?? []
+    )
+  );
+  const prevKeySet = new Set(previousDateKeys);
+  const prevOutcomes = computeOutcomeCounts(
+    events.filter((ev) => prevKeySet.has(ev.dateKey))
+  );
+  const prevTotals = buildTotals(prevSeries, prevOutcomes);
+
+  const distractingDeltaPct =
+    prevTotals.distractingMs > 0
+      ? Math.round(
+          ((weekTotals.distractingMs - prevTotals.distractingMs) /
+            prevTotals.distractingMs) *
+            100
+        )
+      : null;
+  const leaveRateDeltaPts =
+    prevTotals.interruptionsTotal > 0 && weekTotals.interruptionsTotal > 0
+      ? weekTotals.leaveRatePct - prevTotals.leaveRatePct
+      : null;
+
+  const weekDelta: WeekOverWeekDelta = {
+    prevDistractingMs: prevTotals.distractingMs,
+    prevProductiveMs: prevTotals.productiveMs,
+    distractingDeltaPct,
+    leaveRateDeltaPts,
+  };
+
   return {
     todayKey,
     dailySeries,
@@ -508,6 +595,7 @@ export function buildOverviewSnapshot(params: {
     hourlyDriftMs,
     intentBreakdown,
     strategyTips,
+    weekDelta,
   };
 }
 

@@ -45,6 +45,7 @@ export const WebsiteRuleSchema = z.object({
   urlPattern: z
     .string()
     .trim()
+    .max(200, 'URL pattern max length is 200 characters')
     .optional()
     .transform((val) => {
       if (!val) return undefined;
@@ -117,6 +118,8 @@ export const UserSettingsSchema = z.object({
   activeModeId: z.string().trim().min(1),
   manualModeOverrideUntil: z.number().finite().nullable(),
   focusAnchor: z.string().max(140).optional(),
+  globalDistractionPoolEnabled: z.boolean().optional(),
+  globalDistractionLimitSec: z.number().int().min(60).max(86400).optional(),
 });
 
 export const ConfigBundleSchema = z
@@ -204,6 +207,7 @@ export const WebsiteRuleInputSchema = z.object({
   urlPattern: z
     .string()
     .trim()
+    .max(200, 'URL pattern max length is 200 characters')
     .optional()
     .transform((val) => {
       if (!val) return undefined;
@@ -234,4 +238,7 @@ export const UserSettingsUpdateSchema = z.object({
   trackUnlistedSites: z.boolean().optional(),
   activeModeId: z.string().min(1).optional(),
   manualModeOverrideUntil: z.number().nullable().optional(),
+  focusAnchor: z.string().max(140).optional(),
+  globalDistractionPoolEnabled: z.boolean().optional(),
+  globalDistractionLimitSec: z.number().int().min(60).max(86400).optional(),
 });

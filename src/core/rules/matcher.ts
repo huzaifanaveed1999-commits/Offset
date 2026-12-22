@@ -2,6 +2,7 @@ import type {
   FocusMode,
   ModeRuleOverride,
   ResolvedRule,
+  ScheduleRule,
   TempException,
   UserSettings,
   WebsiteRule,
@@ -259,4 +260,41 @@ export function resolveEffectiveRule(
     matchedPattern: matchedRule.urlPattern ?? null,
     isUnlistedFallback: false,
   };
+}
+
+/**
+ * Evaluates active schedule rules for the given local timestamp.
+ * Respects `settings.manualModeOverrideUntil` when active.
+ */
+export function resolveScheduledModeId(
+  schedules: ScheduleRule[],
+  settings: UserSettings,
+  nowMs: number
+): string | null {
+  if (
+    settings.manualModeOverrideUntil !== null &&
+    settings.manualModeOverrideUntil > nowMs
+  ) {
+    return null;
+  }
+  if (!schedules.length) return null;
+
+  const d = new Date(nowMs);
+  const day = d.getDay();
+  const hhmm = `${String(d.getHours()).padStart(2, '0')}:${String(
+    d.getMinutes()
+  ).padStart(2, '0')}`;
+
+  const matches = schedules.filter((s) => {
+    if (!s.enabled || !s.daysOfWeek.includes(day)) return false;
+    if (s.startTime <= s.endTime) {
+      return hhmm >= s.startTime && hhmm < s.endTime;
+    }
+    // Overnight range (e.g. 22:00 -> 02:00)
+    return hhmm >= s.startTime || hhmm < s.endTime;
+  });
+
+  if (matches.length === 0) return null;
+  matches.sort((a, b) => b.priority - a.priority);
+  return matches[0]?.modeId ?? null;
 }

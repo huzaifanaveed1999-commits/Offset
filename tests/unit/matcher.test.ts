@@ -11,8 +11,9 @@ import {
   normalizeDomainInput,
   parseTrackableUrl,
   resolveEffectiveRule,
+  resolveScheduledModeId,
 } from '@/core/rules/matcher';
-import type { TempException, WebsiteRule } from '@/core/types';
+import type { ScheduleRule, TempException, WebsiteRule } from '@/core/types';
 
 const NOW = 1766400000000;
 
@@ -209,5 +210,75 @@ describe('resolveEffectiveRule', () => {
     expect(resolved?.isUnlistedFallback).toBe(true);
     expect(resolved?.shouldInterrupt).toBe(true);
     expect(resolved?.effectiveIntervalSec).toBe(600);
+  });
+});
+
+describe('resolveScheduledModeId', () => {
+  const schedules: ScheduleRule[] = [
+    {
+      id: 's-morning',
+      name: 'Morning Focus',
+      modeId: 'focus',
+      daysOfWeek: [1, 2, 3, 4, 5],
+      startTime: '09:00',
+      endTime: '13:00',
+      enabled: true,
+      priority: 1,
+    },
+    {
+      id: 's-night',
+      name: 'Late-Night Guard',
+      modeId: 'focus',
+      daysOfWeek: [0, 1, 2, 3, 4, 5, 6],
+      startTime: '22:00',
+      endTime: '02:00',
+      enabled: true,
+      priority: 1,
+    },
+    {
+      id: 's-high',
+      name: 'Exam Override',
+      modeId: 'learning',
+      daysOfWeek: [3],
+      startTime: '10:00',
+      endTime: '12:00',
+      enabled: true,
+      priority: 10,
+    },
+  ];
+
+  it('matches daytime and overnight schedules and respects priority', () => {
+    const wedMorning = new Date(2026, 11, 23, 9, 30, 0).getTime();
+    expect(resolveScheduledModeId(schedules, DEFAULT_SETTINGS, wedMorning)).toBe(
+      'focus'
+    );
+
+    const wedExam = new Date(2026, 11, 23, 10, 30, 0).getTime();
+    expect(resolveScheduledModeId(schedules, DEFAULT_SETTINGS, wedExam)).toBe(
+      'learning'
+    );
+
+    const lateNight = new Date(2026, 11, 23, 23, 15, 0).getTime();
+    expect(resolveScheduledModeId(schedules, DEFAULT_SETTINGS, lateNight)).toBe(
+      'focus'
+    );
+    const pastMidnight = new Date(2026, 11, 24, 1, 15, 0).getTime();
+    expect(
+      resolveScheduledModeId(schedules, DEFAULT_SETTINGS, pastMidnight)
+    ).toBe('focus');
+
+    const afternoon = new Date(2026, 11, 23, 15, 0, 0).getTime();
+    expect(resolveScheduledModeId(schedules, DEFAULT_SETTINGS, afternoon)).toBeNull();
+  });
+
+  it('suppresses schedule switching when manualModeOverrideUntil is active', () => {
+    const wedMorning = new Date(2026, 11, 23, 9, 30, 0).getTime();
+    expect(
+      resolveScheduledModeId(
+        schedules,
+        { ...DEFAULT_SETTINGS, manualModeOverrideUntil: wedMorning + 60_000 },
+        wedMorning
+      )
+    ).toBeNull();
   });
 });

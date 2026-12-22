@@ -9,7 +9,11 @@ interface InterruptionOverlayProps {
   payload: ShowInterruptionPayload;
   onAction: (
     action: InterruptionAction,
-    opts?: { intentTag?: string; customDurationSec?: number }
+    opts?: {
+      intentTag?: string;
+      customDurationSec?: number;
+      returnToProductiveTab?: boolean;
+    }
   ) => void;
 }
 
@@ -42,6 +46,17 @@ export function InterruptionOverlay({
   const [selectedIntent, setSelectedIntent] = useState<string | undefined>(
     undefined
   );
+  const [stage1ConfirmLeftSec, setStage1ConfirmLeftSec] = useState<number | null>(
+    null
+  );
+
+  useEffect(() => {
+    if (stage1ConfirmLeftSec === null || stage1ConfirmLeftSec <= 0) return;
+    const t = window.setTimeout(() => {
+      setStage1ConfirmLeftSec((s) => (s !== null ? Math.max(0, s - 1) : null));
+    }, 1000);
+    return () => window.clearTimeout(t);
+  }, [stage1ConfirmLeftSec]);
 
   // Breathing delay gates the Continue action on Stage 2 (modal) and the
   // Intentional override on Stage 3 (veil) to interrupt autopilot clicks.
@@ -117,18 +132,33 @@ export function InterruptionOverlay({
             )}
           </h2>
           <p className="offset-subtitle">
-            Limit reached ({limitLabel}). Still intentional?
+            {payload.triggeredByGlobalPool
+              ? 'Cross-site distraction limit reached. Still intentional?'
+              : `Limit reached (${limitLabel}). Still intentional?`}
           </p>
 
           <div className="offset-actions-row">
-            <button
-              ref={leaveBtnRef}
-              type="button"
-              className="offset-btn offset-btn--primary offset-btn--sm"
-              onClick={() => onAction('leave')}
-            >
-              Leave
-            </button>
+            {payload.returnTab ? (
+              <button
+                ref={leaveBtnRef}
+                type="button"
+                className="offset-btn offset-btn--primary offset-btn--sm"
+                onClick={() =>
+                  onAction('leave', { returnToProductiveTab: true })
+                }
+              >
+                Back to {payload.returnTab.domain}
+              </button>
+            ) : (
+              <button
+                ref={leaveBtnRef}
+                type="button"
+                className="offset-btn offset-btn--primary offset-btn--sm"
+                onClick={() => onAction('leave')}
+              >
+                Leave
+              </button>
+            )}
             <button
               type="button"
               className="offset-btn offset-btn--secondary offset-btn--sm"
@@ -146,18 +176,46 @@ export function InterruptionOverlay({
           </div>
 
           <div className="offset-links-row">
-            <button
-              type="button"
-              className="offset-link-btn"
-              onClick={() =>
-                onAction('intentional', {
-                  intentTag: 'Intentional session',
-                  customDurationSec: 1800,
-                })
-              }
-            >
-              I&apos;m using this intentionally (+30m)
-            </button>
+            {stage1ConfirmLeftSec === null ? (
+              <button
+                type="button"
+                className="offset-link-btn"
+                onClick={() => setStage1ConfirmLeftSec(3)}
+              >
+                I&apos;m using this intentionally (+30m)
+              </button>
+            ) : stage1ConfirmLeftSec > 0 ? (
+              <button
+                type="button"
+                disabled
+                className="offset-link-btn"
+              >
+                Confirm +30m in {stage1ConfirmLeftSec}s…
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="offset-link-btn"
+                style={{ color: '#1ed760', fontWeight: 700 }}
+                onClick={() =>
+                  onAction('intentional', {
+                    intentTag: 'Intentional session',
+                    customDurationSec: 1800,
+                  })
+                }
+              >
+                Confirm +30m intentional
+              </button>
+            )}
+            {payload.returnTab && (
+              <button
+                type="button"
+                className="offset-link-btn"
+                onClick={() => onAction('leave')}
+              >
+                Just close
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -236,10 +294,29 @@ export function InterruptionOverlay({
           </div>
 
           <div className="offset-actions-stack">
+            {payload.returnTab && (
+              <button
+                ref={leaveBtnRef}
+                type="button"
+                className="offset-btn offset-btn--primary offset-btn--full"
+                onClick={() =>
+                  onAction('leave', {
+                    intentTag: selectedIntent,
+                    returnToProductiveTab: true,
+                  })
+                }
+              >
+                Return to {payload.returnTab.domain}
+              </button>
+            )}
             <button
-              ref={leaveBtnRef}
+              ref={payload.returnTab ? undefined : leaveBtnRef}
               type="button"
-              className="offset-btn offset-btn--primary offset-btn--full"
+              className={`offset-btn offset-btn--full ${
+                payload.returnTab
+                  ? 'offset-btn--secondary'
+                  : 'offset-btn--primary'
+              }`}
               onClick={() => onAction('leave', { intentTag: selectedIntent })}
             >
               Leave {payload.domain}
@@ -321,10 +398,26 @@ export function InterruptionOverlay({
         )}
 
         <div className="offset-actions-center">
+          {payload.returnTab && (
+            <button
+              ref={leaveBtnRef}
+              type="button"
+              className="offset-btn offset-btn--primary offset-btn--full"
+              onClick={() =>
+                onAction('leave', { returnToProductiveTab: true })
+              }
+            >
+              Return to {payload.returnTab.domain}
+            </button>
+          )}
           <button
-            ref={leaveBtnRef}
+            ref={payload.returnTab ? undefined : leaveBtnRef}
             type="button"
-            className="offset-btn offset-btn--primary offset-btn--full"
+            className={`offset-btn offset-btn--full ${
+              payload.returnTab
+                ? 'offset-btn--secondary'
+                : 'offset-btn--primary'
+            }`}
             onClick={() => onAction('leave')}
           >
             Leave &amp; Close Tab

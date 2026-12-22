@@ -19,7 +19,9 @@ export type BackgroundRequest =
       domain: string;
       durationMs: number;
       reason?: string;
+      urlPattern?: string;
     }
+  | { type: 'JUMP_TO_PRODUCTIVE_TAB' }
   | { type: 'RULES_UPDATED' }
   | { type: 'SET_FOCUS_ANCHOR'; anchor: string }
   | { type: 'VOICE_STATE_UPDATE'; domain: 'discord.com'; active: boolean }
@@ -33,6 +35,7 @@ export type BackgroundResponseMap = {
   PAUSE_MONITORING: { pauseUntil: number };
   RESUME_MONITORING: { ok: true };
   ADD_TEMP_EXCEPTION: { exception: TempException };
+  JUMP_TO_PRODUCTIVE_TAB: { ok: boolean; domain?: string };
   RULES_UPDATED: { ok: true };
   SET_FOCUS_ANCHOR: { ok: true; anchor: string };
   VOICE_STATE_UPDATE: { ok: true };

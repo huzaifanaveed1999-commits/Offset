@@ -558,4 +558,172 @@ describe('TrackerEngine', () => {
     const state = await storage.getTrackingState();
     expect(state.activeInterruptionId).toBeNull();
   });
+
+  it('does not double-count IndexedDB activeDurationMs across tab switches', async () => {
+    const h = createHarness();
+    const ytTab = { tabId: 1, windowId: 10, url: 'https://www.youtube.com/watch?v=1' };
+    const discordTab = { tabId: 2, windowId: 10, url: 'https://discord.com/channels/@me' };
+
+    // 5m on YouTube
+    h.setActiveTab(ytTab);
+    await h.engine.syncActiveTab({ ...ytTab, focused: true });
+    h.advance(5 * 60_000);
+
+    // 1m on Discord
+    h.setActiveTab(discordTab);
+    await h.engine.syncActiveTab({ ...discordTab, focused: true });
+    h.advance(60_000);
+
+    // 4m more on YouTube (total YT should be 9m, NOT 5 + 9 = 14m!)
+    h.setActiveTab(ytTab);
+    await h.engine.syncActiveTab({ ...ytTab, focused: true });
+    h.advance(4 * 60_000);
+    await h.engine.onWindowFocusChanged(false);
+
+    const sessions = await h.storage.getUsageSessionsByDate(
+      getLocalDateKey(h.getNow())
+    );
+    const ytTotal = sessions
+      .filter((s) => s.domain === 'youtube.com')
+      .reduce((sum, s) => sum + s.activeDurationMs, 0);
+    expect(ytTotal).toBe(9 * 60_000);
+
+    // Cumulative rule timer still remembers 9m, so returning schedules 6m left
+    h.setActiveTab(ytTab);
+    await h.engine.syncActiveTab({ ...ytTab, focused: true });
+    expect(h.getScheduledAt()).toBe(h.getNow() + 6 * 60_000);
+  });
+
+  it('triggers cross-site global distraction pool when hopping across distracting sites', async () => {
+    const h = createHarness();
+    const hops = [
+      { tabId: 1, windowId: 10, url: 'https://instagram.com' },
+      { tabId: 2, windowId: 10, url: 'https://reddit.com' },
+      { tabId: 3, windowId: 10, url: 'https://x.com' },
+      { tabId: 4, windowId: 10, url: 'https://tiktok.com' },
+      { tabId: 5, windowId: 10, url: 'https://www.youtube.com/watch?v=1' },
+    ];
+
+    for (const tab of hops) {
+      h.setActiveTab(tab);
+      await h.engine.syncActiveTab({ ...tab, focused: true });
+      h.advance(4 * 60_000); // 4m each, strictly under every individual limit
+    }
+
+    // 5 * 4m = 20m combined distracting time hits the global distraction pool!
+    await h.engine.onInterruptAlarm();
+    expect(h.shownInterruptions).toHaveLength(1);
+    expect(h.shownInterruptions[0]?.payload.triggeredByGlobalPool).toBe(true);
+    expect(h.shownInterruptions[0]?.payload.domain).toBe('youtube.com');
+  });
+
+  it('tracks lastProductiveTab and invokes notifier.returnToTab on Leave with returnToProductiveTab', async () => {
+    const storage = new InMemoryStorageRepository();
+    let now = 1766400000000;
+    let activeTab: ActiveTabSnapshot | null = null;
+    const returnedTo: Array<{ targetTabId: number; currentTabId: number; domain: string }> = [];
+    const shown: ShowInterruptionPayload[] = [];
+    let seq = 0;
+
+    const engine = new TrackerEngine({
+      storage,
+      clock: { now: () => now },
+      idGenerator: () => `p-${++seq}`,
+      alarms: {
+        async scheduleInterrupt() {},
+        async clearInterrupt() {},
+      },
+      notifier: {
+        async showInterruption(_tabId, payload) {
+          shown.push(payload);
+          return true;
+        },
+        async closeInterruption() {},
+        async showFallbackNotification() {},
+        async leaveTab() {},
+        async openBreakPage() {},
+        async returnToTab(targetTabId, currentTabId, domain) {
+          returnedTo.push({ targetTabId, currentTabId, domain });
+          return true;
+        },
+      },
+      tabInspector: {
+        async getActiveFocusedTab() {
+          return activeTab;
+        },
+        async getIdleState() {
+          return 'active';
+        },
+      },
+    });
+
+    // Visit productive tab first
+    const docsTab = {
+      tabId: 42,
+      windowId: 10,
+      url: 'https://tryhackme.com/room/activerecon',
+      title: 'TryHackMe',
+    };
+    activeTab = docsTab;
+    await engine.syncActiveTab({ ...docsTab, focused: true });
+
+    // Drift to Reddit
+    const redditTab = { tabId: 99, windowId: 10, url: 'https://reddit.com' };
+    activeTab = redditTab;
+    await engine.syncActiveTab({ ...redditTab, focused: true });
+
+    now += 300_000;
+    await engine.onInterruptAlarm();
+    expect(shown[0]?.returnTab).toEqual({
+      tabId: 42,
+      domain: 'tryhackme.com',
+      title: 'TryHackMe',
+    });
+
+    await engine.handleInterruptionAction({
+      interruptionId: shown[0]!.interruptionId,
+      action: 'leave',
+      returnToProductiveTab: true,
+    });
+    expect(returnedTo).toEqual([
+      { targetTabId: 42, currentTabId: 99, domain: 'reddit.com' },
+    ]);
+  });
+
+  it('preserves active snooze window when onRulesUpdated runs', async () => {
+    const h = createHarness();
+    const ytTab = { tabId: 1, windowId: 10, url: 'https://www.youtube.com/watch?v=1' };
+    h.setActiveTab(ytTab);
+    await h.engine.syncActiveTab({ ...ytTab, focused: true });
+
+    h.advance(15 * 60_000);
+    await h.engine.onInterruptAlarm();
+    await h.engine.handleInterruptionAction({
+      interruptionId: h.shownInterruptions[0]!.payload.interruptionId,
+      action: 'continue',
+    });
+
+    const expectedAlarm = h.getScheduledAt();
+    // Advance 60s into the 5m snooze and trigger onRulesUpdated
+    h.advance(60_000);
+    await h.engine.onRulesUpdated();
+
+    expect(h.getScheduledAt()).toBe(expectedAlarm);
+  });
+
+  it('scopes addTempException to current pathname when called without explicit urlPattern', async () => {
+    const h = createHarness();
+    const watchTab = { tabId: 1, windowId: 10, url: 'https://www.youtube.com/watch?v=study' };
+    h.setActiveTab(watchTab);
+    await h.engine.syncActiveTab({ ...watchTab, focused: true });
+
+    const exc = await h.engine.addTempException('youtube.com', 30 * 60_000, 'Popup');
+    expect(exc.urlPattern).toBe('/watch*');
+
+    // /shorts/* must still trigger rules!
+    const shortsTab = { tabId: 1, windowId: 10, url: 'https://www.youtube.com/shorts/scroll' };
+    h.setActiveTab(shortsTab);
+    await h.engine.syncActiveTab({ ...shortsTab, focused: true });
+    expect(h.getScheduledAt()).toBe(h.getNow() + 180_000);
+  });
 });

@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowRight, CheckCircle2, Coffee } from 'lucide-react';
+import type { ProductiveTabRef } from '@/core/types';
 import { formatDuration } from '@/core/utils/time';
+import { sendToBackground } from '@/messaging/protocol';
 import { OffsetLogo } from '@/ui/OffsetLogo';
 
 export function ExitApp() {
@@ -14,6 +16,7 @@ export function ExitApp() {
 
   const [remainingMs, setRemainingMs] = useState(totalSec * 1000);
   const [focusAnchor, setFocusAnchor] = useState<string>('');
+  const [returnTab, setReturnTab] = useState<ProductiveTabRef | null>(null);
 
   useEffect(() => {
     void chrome.storage.local
@@ -27,7 +30,19 @@ export function ExitApp() {
         }
       })
       .catch(() => undefined);
+
+    void sendToBackground({ type: 'GET_LIVE_STATE' })
+      .then((res) => {
+        if (res?.state?.lastProductiveTab) {
+          setReturnTab(res.state.lastProductiveTab);
+        }
+      })
+      .catch(() => undefined);
   }, []);
+
+  const handleJumpBack = () => {
+    void sendToBackground({ type: 'JUMP_TO_PRODUCTIVE_TAB' });
+  };
 
   useEffect(() => {
     if (mode !== 'break') return;
@@ -175,10 +190,23 @@ export function ExitApp() {
             )}
 
             <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
+              {returnTab && (
+                <button
+                  type="button"
+                  onClick={handleJumpBack}
+                  className="w-full sm:w-auto rounded-full bg-[#1ED760] hover:bg-[#1FDF64] text-black font-bold text-sm px-6 py-3 transition cursor-pointer"
+                >
+                  Return to {returnTab.domain}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={closeCurrentTab}
-                className="w-full sm:w-auto rounded-full bg-[#1ED760] hover:bg-[#1FDF64] text-black font-bold text-sm px-6 py-3 transition cursor-pointer"
+                className={`w-full sm:w-auto rounded-full font-bold text-sm px-6 py-3 transition cursor-pointer ${
+                  returnTab
+                    ? 'bg-[#242424] hover:bg-[#2a2a2a] border border-white/10 text-white font-semibold'
+                    : 'bg-[#1ED760] hover:bg-[#1FDF64] text-black'
+                }`}
               >
                 Close Tab
               </button>

@@ -317,5 +317,45 @@ describe('Phase 3 behavioral analytics & Discord voice rollups', () => {
     expect(md).toContain('# Offset Weekly Digest');
     expect(md).toContain('45 min voice');
     expect(md).toContain('## Strategy Tips');
+
+    // Check actionable tip actions
+    const snoozeTip = snapshot.strategyTips.find((t) => t.id === 'tip-snooze');
+    expect(snoozeTip?.action?.type).toBe('tighten_rule');
+    const peakTip = snapshot.strategyTips.find((t) => t.id === 'tip-peak-hour');
+    expect(peakTip?.action?.type).toBe('create_night_schedule');
+  });
+
+  it('computes week-over-week distracting delta against previous 7 days', () => {
+    const now = new Date(2026, 11, 23, 12, 0, 0).getTime();
+    const allKeys = getRecentDateKeys(14, now);
+    const prevKeys = allKeys.slice(0, 7);
+    const currKeys = allKeys.slice(7);
+
+    const snapshot = buildOverviewSnapshot({
+      dateKeys: currKeys,
+      previousDateKeys: prevKeys,
+      todayKey: getLocalDateKey(now),
+      categories: DEFAULT_CATEGORIES,
+      sessions: [
+        makeSession({
+          id: 'prev-1',
+          dateKey: prevKeys[2]!,
+          domain: 'youtube.com',
+          categoryId: 'entertainment',
+          activeDurationMs: 100_000,
+        }),
+        makeSession({
+          id: 'curr-1',
+          dateKey: currKeys[4]!,
+          domain: 'youtube.com',
+          categoryId: 'entertainment',
+          activeDurationMs: 75_000,
+        }),
+      ],
+      events: [],
+    });
+
+    expect(snapshot.weekDelta.prevDistractingMs).toBe(100_000);
+    expect(snapshot.weekDelta.distractingDeltaPct).toBe(-25);
   });
 });
