@@ -261,10 +261,39 @@ export default defineBackground(() => {
     }
   });
 
+  const PRIVILEGED_MESSAGES = new Set<BackgroundRequest['type']>([
+    'GET_LIVE_STATE',
+    'GET_TODAY_STATS',
+    'GET_OVERVIEW_STATS',
+    'SET_ACTIVE_MODE',
+    'PAUSE_MONITORING',
+    'RESUME_MONITORING',
+    'ADD_TEMP_EXCEPTION',
+    'RULES_UPDATED',
+  ]);
+
   chrome.runtime.onMessage.addListener(
-    (message: BackgroundRequest, _sender, sendResponse) => {
+    (message: BackgroundRequest, sender, sendResponse) => {
       if (!message || typeof message !== 'object' || !('type' in message)) {
         return false;
+      }
+
+      // Authenticate sender: only accept messages from this extension.
+      if (sender.id !== chrome.runtime.id) {
+        return false;
+      }
+
+      // Restrict privileged control/config messages to extension pages (popup/dashboard).
+      // Content scripts may only send INTERRUPTION_ACTION.
+      if (PRIVILEGED_MESSAGES.has(message.type)) {
+        const extensionOrigin = chrome.runtime.getURL('');
+        const fromExtensionPage = Boolean(
+          sender.url && sender.url.startsWith(extensionOrigin)
+        );
+        if (!fromExtensionPage) {
+          sendResponse({ ok: false, error: 'Unauthorized sender' });
+          return false;
+        }
       }
 
       const handle = async () => {

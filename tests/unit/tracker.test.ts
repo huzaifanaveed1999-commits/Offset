@@ -433,4 +433,129 @@ describe('TrackerEngine', () => {
     await h.engine.onIdleStateChanged('locked');
     expect(h.getScheduledAt()).toBeNull();
   });
+
+  it('preserves accumulated timer across pauseMonitoring and immediate resumeMonitoring', async () => {
+    const h = createHarness();
+    const ytTab = { tabId: 1, windowId: 10, url: 'https://www.youtube.com/watch?v=1' };
+    h.setActiveTab(ytTab);
+    await h.engine.syncActiveTab({ ...ytTab, focused: true });
+
+    // Spend 10 minutes on YouTube, pause, then immediately resume
+    h.advance(10 * 60_000);
+    await h.engine.pauseMonitoring(15 * 60_000);
+    expect(h.getScheduledAt()).toBeNull();
+
+    await h.engine.resumeMonitoring();
+    // Should only have 5 minutes left, NOT 15!
+    expect(h.getScheduledAt()).toBe(h.getNow() + 5 * 60_000);
+  });
+
+  it('enforces 3-minute re-entry cooldown and preserves snoozeCount after Leave', async () => {
+    const h = createHarness();
+    const igTab = { tabId: 1, windowId: 10, url: 'https://instagram.com' }; // maxSnoozes = 2
+    h.setActiveTab(igTab);
+    await h.engine.syncActiveTab({ ...igTab, focused: true });
+
+    // Reach Stage 2 (snoozeCount = 1)
+    h.advance(300_000);
+    await h.engine.onInterruptAlarm();
+    await h.engine.handleInterruptionAction({
+      interruptionId: h.shownInterruptions[0]!.payload.interruptionId,
+      action: 'continue',
+    });
+    h.advance(180_000);
+    await h.engine.onInterruptAlarm();
+    expect(h.shownInterruptions[1]?.payload.stage).toBe('modal');
+
+    // Click Leave, then immediately reopen Instagram 10 seconds later
+    await h.engine.handleInterruptionAction({
+      interruptionId: h.shownInterruptions[1]!.payload.interruptionId,
+      action: 'leave',
+    });
+    h.advance(10_000);
+    await h.engine.syncActiveTab({ ...igTab, focused: true });
+
+    // Should trigger 15s re-entry check-in at Modal (NOT a fresh 5m Floating widget)
+    expect(h.getScheduledAt()).toBe(h.getNow() + 15_000);
+    h.advance(15_000);
+    await h.engine.onInterruptAlarm();
+    expect(h.shownInterruptions[2]?.payload.stage).toBe('modal');
+  });
+
+  it('scopes intentional override on YouTube watch page so /shorts/* stays guarded', async () => {
+    const h = createHarness();
+    const watchTab = { tabId: 1, windowId: 10, url: 'https://www.youtube.com/watch?v=lecture' };
+    h.setActiveTab(watchTab);
+    await h.engine.syncActiveTab({ ...watchTab, focused: true });
+
+    h.advance(15 * 60_000);
+    await h.engine.onInterruptAlarm();
+    await h.engine.handleInterruptionAction({
+      interruptionId: h.shownInterruptions[0]!.payload.interruptionId,
+      action: 'intentional',
+      customDurationSec: 1800,
+    });
+
+    const cfg = await h.storage.getConfig();
+    expect(cfg.tempExceptions[0]?.urlPattern).toBe('/watch*');
+
+    // Navigating to /shorts/ must NOT be whitelisted
+    const shortsTab = { tabId: 1, windowId: 10, url: 'https://www.youtube.com/shorts/xyz' };
+    h.setActiveTab(shortsTab);
+    await h.engine.syncActiveTab({ ...shortsTab, focused: true });
+    expect(h.getScheduledAt()).toBe(h.getNow() + 180_000);
+  });
+
+  it('clears activeInterruptionId and reschedules retry if showInterruption fails', async () => {
+    const storage = new InMemoryStorageRepository();
+    let now = 1766400000000;
+    let scheduledAt: number | null = null;
+    let fallbackCount = 0;
+    let renderCalls = 0;
+    const ytTab = { tabId: 1, windowId: 10, url: 'https://www.reddit.com' };
+
+    const engine = new TrackerEngine({
+      storage,
+      clock: { now: () => now },
+      alarms: {
+        async scheduleInterrupt(whenMs) {
+          scheduledAt = whenMs;
+        },
+        async clearInterrupt() {
+          scheduledAt = null;
+        },
+      },
+      notifier: {
+        async showInterruption() {
+          renderCalls += 1;
+          return false; // simulate stale tab without content script
+        },
+        async closeInterruption() {},
+        async showFallbackNotification() {
+          fallbackCount += 1;
+        },
+        async leaveTab() {},
+        async openBreakPage() {},
+      },
+      tabInspector: {
+        async getActiveFocusedTab() {
+          return ytTab;
+        },
+        async getIdleState() {
+          return 'active';
+        },
+      },
+    });
+
+    await engine.syncActiveTab({ ...ytTab, focused: true });
+    now += 300_000;
+    await engine.onInterruptAlarm();
+
+    expect(renderCalls).toBe(1);
+    expect(fallbackCount).toBe(1);
+    expect(scheduledAt).toBe(now + 180_000);
+
+    const state = await storage.getTrackingState();
+    expect(state.activeInterruptionId).toBeNull();
+  });
 });

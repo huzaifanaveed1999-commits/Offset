@@ -147,6 +147,7 @@ export interface RuleTimerState {
   nextThresholdMs: number;
   snoozeCount: number;
   lastActiveAt: number;
+  leftAt?: number;
 }
 
 export interface ActiveTrackingState {

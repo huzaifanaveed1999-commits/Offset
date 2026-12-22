@@ -75,7 +75,9 @@ export function matchesGlobPattern(
 ): boolean {
   const trimmed = pattern.trim();
   if (!trimmed) return true;
-  const normalizedPattern = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+  const normalizedPattern = (
+    trimmed.startsWith('/') ? trimmed : `/${trimmed}`
+  ).replace(/\*+/g, '*');
   const escaped = normalizedPattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
   const regexBody = escaped.replace(/\*/g, '.*');
   const regex = new RegExp(`^${regexBody}$`, 'i');

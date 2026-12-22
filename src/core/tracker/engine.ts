@@ -202,6 +202,7 @@ export class TrackerEngine {
       nextThresholdMs?: number;
       snoozeCount?: number;
       accumulatedMs?: number;
+      leftAt?: number;
     }
   ): void {
     if (!state.domain) return;
@@ -232,6 +233,7 @@ export class TrackerEngine {
       nextThresholdMs: options?.nextThresholdMs ?? fallbackThreshold,
       snoozeCount,
       lastActiveAt: now,
+      leftAt: options?.leftAt,
     };
     state.ruleTimers = ruleTimers;
   }
@@ -245,6 +247,7 @@ export class TrackerEngine {
     accumulatedMs: number;
     nextThresholdMs: number | null;
     snoozeCount: number;
+    leftAt?: number;
   } {
     const todayKey = getLocalDateKey(now);
     const entry = state.ruleTimers?.[this.getRuleTimerKey(domain, ruleId)];
@@ -255,6 +258,7 @@ export class TrackerEngine {
       accumulatedMs: Math.max(0, entry.accumulatedMs),
       nextThresholdMs: entry.nextThresholdMs,
       snoozeCount: Math.max(0, entry.snoozeCount),
+      leftAt: entry.leftAt,
     };
   }
 
@@ -487,8 +491,14 @@ export class TrackerEngine {
 
     if (resolved.shouldInterrupt && resolved.effectiveIntervalSec !== null) {
       const intervalMs = resolved.effectiveIntervalSec * 1000;
-      const targetThresholdMs =
-        restored.nextThresholdMs !== null
+      const LEAVE_COOLDOWN_MS = 3 * 60 * 1000;
+      const reopenedTooSoon =
+        typeof restored.leftAt === 'number' &&
+        now - restored.leftAt < LEAVE_COOLDOWN_MS;
+
+      const targetThresholdMs = reopenedTooSoon
+        ? restored.accumulatedMs + 15_000
+        : restored.nextThresholdMs !== null
           ? restored.snoozeCount === 0
             ? Math.min(restored.nextThresholdMs, intervalMs)
             : restored.nextThresholdMs
@@ -499,6 +509,7 @@ export class TrackerEngine {
         accumulatedMs: restored.accumulatedMs,
         nextThresholdMs: targetThresholdMs,
         snoozeCount: restored.snoozeCount,
+        leftAt: reopenedTooSoon ? restored.leftAt : undefined,
       });
       await this.deps.alarms.scheduleInterrupt(state.nextInterruptAt);
     } else {
@@ -747,6 +758,12 @@ export class TrackerEngine {
     );
     if (!rendered) {
       await this.deps.notifier.showFallbackNotification(payload);
+      // Clear activeInterruptionId so future heartbeats/alarms retry instead of deadlocking.
+      state.activeInterruptionId = null;
+      state.activeInterruptionStage = null;
+      state.nextInterruptAt = now + resolved.effectiveSnoozeDurationSec * 1000;
+      await this.deps.alarms.scheduleInterrupt(state.nextInterruptAt);
+      await this.deps.storage.saveTrackingState(state);
     }
   }
 
@@ -807,10 +824,13 @@ export class TrackerEngine {
       const nextIntervalMs =
         (resolved?.effectiveIntervalSec ??
           config.settings.globalDefaultIntervalSec) * 1000;
+      // Preserve snoozeCount with a 3-minute re-entry cooldown so immediate
+      // Ctrl+Shift+T cannot reset Stage 3 back to a fresh 15m Stage 1 visit.
       this.saveCurrentRuleTimer(state, now, {
         accumulatedMs: state.accumulatedMs,
         nextThresholdMs: state.accumulatedMs + nextIntervalMs,
-        snoozeCount: 0,
+        snoozeCount: state.snoozeCount,
+        leftAt: now,
       });
       await this.upsertSessionFromState(state, config.settings.activeModeId, now);
       this.resetActiveFields(state, 'unfocused');
@@ -864,9 +884,18 @@ export class TrackerEngine {
     if (req.action === 'intentional') {
       const durationMs = (req.customDurationSec ?? 1800) * 1000;
       const pruned = config.tempExceptions.filter((e) => e.expiresAt > now);
+      // Scope exception to the matched pattern or current pathname so whitelisting
+      // a YouTube lecture (/watch) does not whitelist /shorts/*.
+      const parsedCurrent = state.url ? parseTrackableUrl(state.url) : null;
+      const scopedPattern =
+        resolved?.matchedPattern ??
+        (parsedCurrent && parsedCurrent.pathname && parsedCurrent.pathname !== '/'
+          ? `${parsedCurrent.pathname}*`
+          : undefined);
       const exception: TempException = {
         id: makeId(this.deps.idGenerator),
         domain,
+        urlPattern: scopedPattern,
         reason: req.intentTag ?? 'Intentional session',
         expiresAt: now + durationMs,
         createdAt: now,
@@ -942,6 +971,7 @@ export class TrackerEngine {
 
     if (state.status === 'tracking') {
       await this.flushCurrentDelta(state, config, now, { closeSession: true });
+      this.saveCurrentRuleTimer(state, now);
     }
     await this.clearOpenInterruption(state);
     const pauseUntil = now + Math.max(1000, durationMs);

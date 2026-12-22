@@ -77,17 +77,6 @@ export function InterruptionOverlay({
     return () => window.clearInterval(timer);
   }, [delaySec, payload.interruptionId]);
 
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && payload.stage === 'floating') {
-        event.preventDefault();
-        onAction('continue');
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [payload.stage, onAction]);
-
   const elapsedLabel = formatHumanDuration(payload.elapsedMs);
   const limitLabel = formatHumanDuration(payload.limitMs);
   const snoozeMinutes = Math.max(1, Math.round(payload.snoozeDurationSec / 60));

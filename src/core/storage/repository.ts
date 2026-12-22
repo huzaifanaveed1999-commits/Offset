@@ -44,6 +44,7 @@ export const STORAGE_KEYS = {
   tempExceptions: 'offset:tempExceptions',
   settings: 'offset:settings',
   trackingState: 'offset:trackingState',
+  ruleTimers: 'offset:ruleTimers',
 } as const;
 
 export interface StorageRepository {
@@ -271,20 +272,35 @@ export class ChromeStorageRepository implements StorageRepository {
   }
 
   async getTrackingState(): Promise<ActiveTrackingState> {
-    const data = await chrome.storage.session.get(STORAGE_KEYS.trackingState);
+    const [data, localTimers] = await Promise.all([
+      chrome.storage.session.get(STORAGE_KEYS.trackingState),
+      chrome.storage.local.get(STORAGE_KEYS.ruleTimers),
+    ]);
     const saved = data[STORAGE_KEYS.trackingState] as
       | Partial<ActiveTrackingState>
       | undefined;
+    const ruleTimers =
+      (localTimers[STORAGE_KEYS.ruleTimers] as
+        | ActiveTrackingState['ruleTimers']
+        | undefined) ??
+      saved?.ruleTimers ??
+      {};
     if (!saved) {
-      return createInitialTrackingState();
+      return { ...createInitialTrackingState(), ruleTimers };
     }
-    return { ...createInitialTrackingState(), ...saved };
+    return { ...createInitialTrackingState(), ...saved, ruleTimers };
   }
 
   async saveTrackingState(state: ActiveTrackingState): Promise<void> {
-    await chrome.storage.session.set({
-      [STORAGE_KEYS.trackingState]: state,
-    });
+    const { ruleTimers, ...sessionState } = state;
+    await Promise.all([
+      chrome.storage.session.set({
+        [STORAGE_KEYS.trackingState]: sessionState,
+      }),
+      chrome.storage.local.set({
+        [STORAGE_KEYS.ruleTimers]: ruleTimers ?? {},
+      }),
+    ]);
   }
 
   async upsertUsageSession(session: UsageSession): Promise<void> {
