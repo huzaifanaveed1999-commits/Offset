@@ -24,6 +24,7 @@ export default defineBackground(() => {
     tabId: number;
     windowId: number;
     url?: string;
+    audible?: boolean;
   } | null> {
     try {
       const win = await chrome.windows.getLastFocused({ populate: false });
@@ -36,7 +37,12 @@ export default defineBackground(() => {
       });
       const tab = tabs[0];
       if (!tab || tab.id === undefined) return null;
-      return { tabId: tab.id, windowId: win.id, url: tab.url };
+      return {
+        tabId: tab.id,
+        windowId: win.id,
+        url: tab.url,
+        audible: Boolean(tab.audible),
+      };
     } catch {
       return null;
     }

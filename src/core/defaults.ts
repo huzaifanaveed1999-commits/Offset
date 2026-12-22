@@ -270,6 +270,7 @@ export function createInitialTrackingState(): ActiveTrackingState {
     activeInterruptionId: null,
     activeInterruptionStage: null,
     pauseUntil: null,
+    ruleTimers: {},
   };
 }
 

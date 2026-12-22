@@ -20,6 +20,7 @@ export interface ActiveTabSnapshot {
   tabId: number;
   windowId: number;
   url?: string;
+  audible?: boolean;
 }
 
 export interface TrackerDeps {
@@ -132,10 +133,12 @@ export class TrackerEngine {
     const rawDelta = Math.max(0, effectiveNow - state.lastCheckpointAt);
     const baseMaxAllowed = this.getMaxAllowedDeltaMs(config);
     const scheduledSpanAllowed =
-      options?.allowScheduledInterrupt &&
       state.nextInterruptAt !== null &&
       effectiveNow <= state.nextInterruptAt + 60_000
-        ? Math.max(baseMaxAllowed, state.nextInterruptAt - state.lastCheckpointAt + 60_000)
+        ? Math.max(
+            baseMaxAllowed,
+            state.nextInterruptAt - state.lastCheckpointAt + 60_000
+          )
         : baseMaxAllowed;
 
     // Sleep/crash guard: never credit massive gaps when laptop slept or process froze.
@@ -186,6 +189,98 @@ export class TrackerEngine {
       state.activeInterruptionId = null;
       state.activeInterruptionStage = null;
     }
+  }
+
+  private getRuleTimerKey(domain: string, ruleId: string | null): string {
+    return `${domain}::${ruleId ?? 'unlisted'}`;
+  }
+
+  private saveCurrentRuleTimer(
+    state: ActiveTrackingState,
+    now: number,
+    options?: {
+      nextThresholdMs?: number;
+      snoozeCount?: number;
+      accumulatedMs?: number;
+    }
+  ): void {
+    if (!state.domain) return;
+    const todayKey = getLocalDateKey(now);
+    const key = this.getRuleTimerKey(state.domain, state.ruleId);
+    const ruleTimers = state.ruleTimers ?? {};
+    // Prune stale previous-day timers so storage stays tiny.
+    for (const [k, entry] of Object.entries(ruleTimers)) {
+      if (entry.dateKey !== todayKey) {
+        delete ruleTimers[k];
+      }
+    }
+    const accumulatedMs = options?.accumulatedMs ?? state.accumulatedMs;
+    const snoozeCount = options?.snoozeCount ?? state.snoozeCount;
+    const existing = ruleTimers[key];
+    const fallbackThreshold =
+      state.nextInterruptAt !== null
+        ? accumulatedMs + Math.max(0, state.nextInterruptAt - now)
+        : existing?.dateKey === todayKey
+          ? existing.nextThresholdMs
+          : state.effectiveIntervalSec !== null
+            ? state.effectiveIntervalSec * 1000
+            : accumulatedMs;
+
+    ruleTimers[key] = {
+      dateKey: todayKey,
+      accumulatedMs,
+      nextThresholdMs: options?.nextThresholdMs ?? fallbackThreshold,
+      snoozeCount,
+      lastActiveAt: now,
+    };
+    state.ruleTimers = ruleTimers;
+  }
+
+  private restoreRuleTimer(
+    state: ActiveTrackingState,
+    domain: string,
+    ruleId: string | null,
+    now: number
+  ): {
+    accumulatedMs: number;
+    nextThresholdMs: number | null;
+    snoozeCount: number;
+  } {
+    const todayKey = getLocalDateKey(now);
+    const entry = state.ruleTimers?.[this.getRuleTimerKey(domain, ruleId)];
+    if (!entry || entry.dateKey !== todayKey) {
+      return { accumulatedMs: 0, nextThresholdMs: null, snoozeCount: 0 };
+    }
+    return {
+      accumulatedMs: Math.max(0, entry.accumulatedMs),
+      nextThresholdMs: entry.nextThresholdMs,
+      snoozeCount: Math.max(0, entry.snoozeCount),
+    };
+  }
+
+  private async shouldIgnoreIdleForAudibleTab(
+    state: ActiveTrackingState,
+    config: ConfigBundle,
+    idleState: 'active' | 'idle' | 'locked',
+    now: number
+  ): Promise<boolean> {
+    if (idleState !== 'idle' || !state.url || state.status !== 'tracking') {
+      return false;
+    }
+    const resolved = resolveEffectiveRule({
+      url: state.url,
+      rules: config.rules,
+      modes: config.modes,
+      overrides: config.modeOverrides,
+      exceptions: config.tempExceptions,
+      settings: config.settings,
+      now,
+    });
+    if (!resolved?.rule?.trackWhenAudible) {
+      return false;
+    }
+    const liveTab = await this.deps.tabInspector.getActiveFocusedTab();
+    return Boolean(liveTab && liveTab.tabId === state.tabId && liveTab.audible);
   }
 
   private resetActiveFields(
@@ -365,8 +460,11 @@ export class TrackerEngine {
     // Domain or matched rule changed (including SPA transitions like Watch -> Shorts).
     if (state.status === 'tracking') {
       await this.flushCurrentDelta(state, config, now, { closeSession: true });
+      this.saveCurrentRuleTimer(state, now);
     }
     await this.clearOpenInterruption(state);
+
+    const restored = this.restoreRuleTimer(state, parsed.hostname, nextRuleId, now);
 
     state.status = 'tracking';
     state.tabId = context.tabId;
@@ -379,8 +477,8 @@ export class TrackerEngine {
     state.sessionId = makeId(this.deps.idGenerator);
     state.sessionStartedAt = now;
     state.lastCheckpointAt = now;
-    state.accumulatedMs = 0;
-    state.snoozeCount = 0;
+    state.accumulatedMs = restored.accumulatedMs;
+    state.snoozeCount = restored.snoozeCount;
     state.activeInterruptionId = null;
     state.activeInterruptionStage = null;
     state.effectiveIntervalSec = resolved.shouldInterrupt
@@ -388,7 +486,20 @@ export class TrackerEngine {
       : null;
 
     if (resolved.shouldInterrupt && resolved.effectiveIntervalSec !== null) {
-      state.nextInterruptAt = now + resolved.effectiveIntervalSec * 1000;
+      const intervalMs = resolved.effectiveIntervalSec * 1000;
+      const targetThresholdMs =
+        restored.nextThresholdMs !== null
+          ? restored.snoozeCount === 0
+            ? Math.min(restored.nextThresholdMs, intervalMs)
+            : restored.nextThresholdMs
+          : intervalMs;
+      const remainingMs = Math.max(0, targetThresholdMs - restored.accumulatedMs);
+      state.nextInterruptAt = now + remainingMs;
+      this.saveCurrentRuleTimer(state, now, {
+        accumulatedMs: restored.accumulatedMs,
+        nextThresholdMs: targetThresholdMs,
+        snoozeCount: restored.snoozeCount,
+      });
       await this.deps.alarms.scheduleInterrupt(state.nextInterruptAt);
     } else {
       state.nextInterruptAt = null;
@@ -410,6 +521,7 @@ export class TrackerEngine {
 
     if (state.status === 'tracking') {
       await this.flushCurrentDelta(state, config, now, { closeSession: true });
+      this.saveCurrentRuleTimer(state, now);
     }
     this.resetActiveFields(state, 'unfocused');
     await this.deps.alarms.clearInterrupt();
@@ -426,6 +538,7 @@ export class TrackerEngine {
     if (!focused) {
       if (state.status === 'tracking') {
         await this.flushCurrentDelta(state, config, now, { closeSession: true });
+        this.saveCurrentRuleTimer(state, now);
       }
       await this.clearOpenInterruption(state);
       this.resetActiveFields(state, 'unfocused');
@@ -450,6 +563,13 @@ export class TrackerEngine {
     ]);
 
     if (idleState === 'idle' || idleState === 'locked') {
+      // Keep counting passive video playback when rule opts into trackWhenAudible.
+      if (
+        await this.shouldIgnoreIdleForAudibleTab(state, config, idleState, now)
+      ) {
+        return;
+      }
+
       if (state.status === 'tracking' && state.lastCheckpointAt !== null) {
         // Subtract idle detection window so idle time isn't credited as active usage.
         const idleWindowMs = config.settings.idleThresholdSec * 1000;
@@ -461,6 +581,7 @@ export class TrackerEngine {
           closeSession: true,
           overrideEndTime: effectiveEndTime,
         });
+        this.saveCurrentRuleTimer(state, now);
       }
       await this.clearOpenInterruption(state);
       this.resetActiveFields(state, 'idle');
@@ -513,13 +634,21 @@ export class TrackerEngine {
       return;
     }
 
-    // Guard against missed idle transitions.
+    // Guard against missed idle transitions (unless rule tracks audible video playback).
     const idleState = await this.deps.tabInspector.getIdleState(
       config.settings.idleThresholdSec
     );
     if (idleState !== 'active') {
-      await this.onIdleStateChanged(idleState);
-      return;
+      const ignoreIdle = await this.shouldIgnoreIdleForAudibleTab(
+        state,
+        config,
+        idleState,
+        now
+      );
+      if (!ignoreIdle) {
+        await this.onIdleStateChanged(idleState);
+        return;
+      }
     }
 
     const { sleepDetected } = await this.flushCurrentDelta(state, config, now, {
@@ -675,6 +804,14 @@ export class TrackerEngine {
     state.activeInterruptionStage = null;
 
     if (req.action === 'leave') {
+      const nextIntervalMs =
+        (resolved?.effectiveIntervalSec ??
+          config.settings.globalDefaultIntervalSec) * 1000;
+      this.saveCurrentRuleTimer(state, now, {
+        accumulatedMs: state.accumulatedMs,
+        nextThresholdMs: state.accumulatedMs + nextIntervalMs,
+        snoozeCount: 0,
+      });
       await this.upsertSessionFromState(state, config.settings.activeModeId, now);
       this.resetActiveFields(state, 'unfocused');
       await this.deps.alarms.clearInterrupt();
@@ -687,6 +824,14 @@ export class TrackerEngine {
 
     if (req.action === 'break') {
       const durationSec = req.customDurationSec ?? 300;
+      const nextIntervalMs =
+        (resolved?.effectiveIntervalSec ??
+          config.settings.globalDefaultIntervalSec) * 1000;
+      this.saveCurrentRuleTimer(state, now, {
+        accumulatedMs: state.accumulatedMs,
+        nextThresholdMs: state.accumulatedMs + nextIntervalMs,
+        snoozeCount: 0,
+      });
       await this.upsertSessionFromState(state, config.settings.activeModeId, now);
       this.resetActiveFields(state, 'unfocused');
       await this.deps.alarms.clearInterrupt();
@@ -702,8 +847,14 @@ export class TrackerEngine {
         req.customDurationSec ??
         resolved?.effectiveSnoozeDurationSec ??
         config.settings.defaultSnoozeDurationSec;
+      const snoozeMs = Math.max(5, snoozeSec) * 1000;
       state.snoozeCount += 1;
-      state.nextInterruptAt = now + Math.max(5, snoozeSec) * 1000;
+      state.nextInterruptAt = now + snoozeMs;
+      this.saveCurrentRuleTimer(state, now, {
+        accumulatedMs: state.accumulatedMs,
+        nextThresholdMs: state.accumulatedMs + snoozeMs,
+        snoozeCount: state.snoozeCount,
+      });
       await this.upsertSessionFromState(state, config.settings.activeModeId, null);
       await this.deps.alarms.scheduleInterrupt(state.nextInterruptAt);
       await this.deps.storage.saveTrackingState(state);

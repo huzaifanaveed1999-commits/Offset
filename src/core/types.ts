@@ -141,6 +141,14 @@ export interface UserSettings {
 
 export type TrackingStatus = 'tracking' | 'idle' | 'unfocused' | 'paused';
 
+export interface RuleTimerState {
+  dateKey: string;
+  accumulatedMs: number;
+  nextThresholdMs: number;
+  snoozeCount: number;
+  lastActiveAt: number;
+}
+
 export interface ActiveTrackingState {
   status: TrackingStatus;
   tabId: number | null;
@@ -160,6 +168,7 @@ export interface ActiveTrackingState {
   activeInterruptionId: string | null;
   activeInterruptionStage: OverlayStage | 'notification' | null;
   pauseUntil: number | null;
+  ruleTimers?: Record<string, RuleTimerState>;
 }
 
 export interface ResolvedRule {

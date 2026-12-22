@@ -342,4 +342,95 @@ describe('TrackerEngine', () => {
     expect(sessions[0]?.activeDurationMs).toBe(0);
     expect(sessions[0]?.endTime).toBe(startTime);
   });
+
+  it('preserves cumulative time across tab switches so returning to YouTube does not reset the timer', async () => {
+    const h = createHarness();
+    const ytTab = { tabId: 1, windowId: 10, url: 'https://www.youtube.com/watch?v=abc' };
+    h.setActiveTab(ytTab);
+    await h.engine.syncActiveTab({ ...ytTab, focused: true });
+
+    // Spend 5 minutes on YouTube (15m limit)
+    h.advance(5 * 60_000);
+    const discordTab = { tabId: 2, windowId: 10, url: 'https://discord.com/channels/@me' };
+    h.setActiveTab(discordTab);
+    await h.engine.syncActiveTab({ ...discordTab, focused: true });
+
+    // Spend 20s on Discord, then return to YouTube
+    h.advance(20_000);
+    h.setActiveTab(ytTab);
+    await h.engine.syncActiveTab({ ...ytTab, focused: true });
+
+    // Should only have 10 minutes left, NOT 15 minutes!
+    expect(h.getScheduledAt()).toBe(h.getNow() + 10 * 60_000);
+
+    h.advance(10 * 60_000);
+    await h.engine.onInterruptAlarm();
+    expect(h.shownInterruptions).toHaveLength(1);
+    expect(h.shownInterruptions[0]?.payload.domain).toBe('youtube.com');
+    expect(h.shownInterruptions[0]?.payload.elapsedMs).toBe(15 * 60_000);
+    expect(h.shownInterruptions[0]?.payload.stage).toBe('floating');
+  });
+
+  it('preserves snooze count and remaining snooze window across tab switches', async () => {
+    const h = createHarness();
+    const ytTab = { tabId: 1, windowId: 10, url: 'https://www.youtube.com/watch?v=xyz' };
+    h.setActiveTab(ytTab);
+    await h.engine.syncActiveTab({ ...ytTab, focused: true });
+
+    h.advance(15 * 60_000);
+    await h.engine.onInterruptAlarm();
+    await h.engine.handleInterruptionAction({
+      interruptionId: h.shownInterruptions[0]!.payload.interruptionId,
+      action: 'continue',
+    });
+
+    // Switch away after 1m of the 5m snooze, then return
+    h.advance(60_000);
+    const docsTab = { tabId: 3, windowId: 10, url: 'https://example.com' };
+    h.setActiveTab(docsTab);
+    await h.engine.syncActiveTab({ ...docsTab, focused: true });
+
+    h.advance(10_000);
+    h.setActiveTab(ytTab);
+    await h.engine.syncActiveTab({ ...ytTab, focused: true });
+
+    // 4 minutes left on the snooze
+    expect(h.getScheduledAt()).toBe(h.getNow() + 4 * 60_000);
+
+    h.advance(4 * 60_000);
+    await h.engine.onInterruptAlarm();
+    expect(h.shownInterruptions).toHaveLength(2);
+    expect(h.shownInterruptions[1]?.payload.stage).toBe('modal');
+  });
+
+  it('keeps tracking and fires interruption during idle on audible YouTube tabs, but pauses when locked', async () => {
+    const h = createHarness();
+    const ytTab = {
+      tabId: 1,
+      windowId: 10,
+      url: 'https://www.youtube.com/watch?v=longvideo',
+      audible: true,
+    };
+    h.setActiveTab(ytTab);
+    await h.engine.syncActiveTab({ ...ytTab, focused: true });
+
+    // Chrome reports idle after 60s of no mouse/keyboard movement while watching video
+    h.setIdleState('idle');
+    h.advance(60_000);
+    await h.engine.onIdleStateChanged('idle');
+
+    // Should still be scheduled (NOT paused/reset)
+    expect(h.getScheduledAt()).not.toBeNull();
+
+    // Advance remaining 14 minutes — alarm fires even though idleState is 'idle'
+    h.advance(14 * 60_000);
+    await h.engine.onInterruptAlarm();
+    expect(h.shownInterruptions).toHaveLength(1);
+    expect(h.shownInterruptions[0]?.payload.domain).toBe('youtube.com');
+
+    // OS lock screen must still pause even if tab is audible
+    h.setIdleState('locked');
+    await h.engine.onIdleStateChanged('locked');
+    expect(h.getScheduledAt()).toBeNull();
+  });
 });
