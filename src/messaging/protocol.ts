@@ -1,3 +1,4 @@
+import type { OverviewSnapshot } from '../core/analytics/rollups';
 import type {
   InterruptionActionPayload,
   LiveStateResponse,
@@ -9,6 +10,7 @@ import type {
 export type BackgroundRequest =
   | { type: 'GET_LIVE_STATE' }
   | { type: 'GET_TODAY_STATS' }
+  | { type: 'GET_OVERVIEW_STATS'; days?: number }
   | { type: 'SET_ACTIVE_MODE'; modeId: string }
   | { type: 'PAUSE_MONITORING'; durationMs: number }
   | { type: 'RESUME_MONITORING' }
@@ -24,6 +26,7 @@ export type BackgroundRequest =
 export type BackgroundResponseMap = {
   GET_LIVE_STATE: LiveStateResponse;
   GET_TODAY_STATS: TodayStats;
+  GET_OVERVIEW_STATS: OverviewSnapshot;
   SET_ACTIVE_MODE: { ok: true };
   PAUSE_MONITORING: { pauseUntil: number };
   RESUME_MONITORING: { ok: true };

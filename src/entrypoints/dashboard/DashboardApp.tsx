@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BarChart3,
   Download,
   Globe,
   Pause,
@@ -10,8 +11,10 @@ import {
   Settings as SettingsIcon,
   Shield,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
+import type { OverviewSnapshot } from '@/core/analytics/rollups';
 import type {
   ConfigBundle,
   InterruptionStyle,
@@ -20,11 +23,12 @@ import type {
 } from '@/core/types';
 import { ChromeStorageRepository } from '@/core/storage/repository';
 import { formatHumanDuration } from '@/core/utils/time';
-import { WebsiteRuleInputSchema } from '@/core/validation';
+import { parseConfigBundle, WebsiteRuleInputSchema } from '@/core/validation';
 import { sendToBackground } from '@/messaging/protocol';
 import { OffsetLogo } from '@/ui/OffsetLogo';
+import { OverviewTab } from './OverviewTab';
 
-type NavSection = 'rules' | 'settings';
+type NavSection = 'overview' | 'rules' | 'settings';
 
 const STYLE_LABELS: Record<InterruptionStyle, string> = {
   ladder: 'Escalating Ladder',
@@ -91,8 +95,11 @@ function ruleToForm(rule: WebsiteRule): RuleFormState {
 
 export function DashboardApp() {
   const repo = useMemo(() => new ChromeStorageRepository(), []);
-  const [nav, setNav] = useState<NavSection>('rules');
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [nav, setNav] = useState<NavSection>('overview');
   const [config, setConfig] = useState<ConfigBundle | null>(null);
+  const [overview, setOverview] = useState<OverviewSnapshot | null>(null);
+  const [overviewLoading, setOverviewLoading] = useState(false);
   const [pauseUntil, setPauseUntil] = useState<number | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
@@ -101,6 +108,11 @@ export function DashboardApp() {
   const [formError, setFormError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [settingsDraft, setSettingsDraft] = useState<UserSettings | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
+  const [pendingImport, setPendingImport] = useState<{
+    fileName: string;
+    bundle: ConfigBundle;
+  } | null>(null);
 
   const notify = (msg: string) => {
     setToast(msg);
@@ -115,12 +127,44 @@ export function DashboardApp() {
     setPauseUntil(tracking.pauseUntil);
   }, [repo]);
 
+  const loadOverview = useCallback(async () => {
+    setOverviewLoading(true);
+    try {
+      const snap = await sendToBackground({
+        type: 'GET_OVERVIEW_STATS',
+        days: 7,
+      });
+      if (snap && Array.isArray(snap.dailySeries)) {
+        setOverview(snap);
+        return;
+      }
+    } catch {
+      // Fallback to direct repository read if service worker is waking up.
+    } finally {
+      setOverviewLoading(false);
+    }
+
+    try {
+      const fallback = await repo.getOverviewSnapshot(7);
+      setOverview(fallback);
+    } catch {
+      // Ignore transient storage errors.
+    }
+  }, [repo]);
+
   useEffect(() => {
     void loadConfig();
+    void loadOverview();
     const listener = () => void loadConfig();
     chrome.storage.onChanged.addListener(listener);
     return () => chrome.storage.onChanged.removeListener(listener);
-  }, [loadConfig]);
+  }, [loadConfig, loadOverview]);
+
+  useEffect(() => {
+    if (nav === 'overview') {
+      void loadOverview();
+    }
+  }, [nav, loadOverview]);
 
   const activeMode = useMemo(
     () =>
@@ -308,8 +352,48 @@ export function DashboardApp() {
     notify('Exported configuration JSON');
   };
 
+  const handleImportFileChange = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    setImportError(null);
+    setPendingImport(null);
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    if (file.size > 2 * 1024 * 1024) {
+      setImportError('Config file is too large (max 2 MB).');
+      return;
+    }
+
+    try {
+      const text = await file.text();
+      const parsed = parseConfigBundle(text);
+      if (!parsed.ok) {
+        setImportError(parsed.error);
+        return;
+      }
+      setPendingImport({ fileName: file.name, bundle: parsed.data });
+    } catch {
+      setImportError('Could not read the selected file.');
+    }
+  };
+
+  const handleConfirmImport = async () => {
+    if (!pendingImport) return;
+    await repo.replaceConfig(pendingImport.bundle);
+    await sendToBackground({ type: 'RULES_UPDATED' });
+    setPendingImport(null);
+    setImportError(null);
+    await Promise.all([loadConfig(), loadOverview()]);
+    notify(
+      `Imported ${pendingImport.bundle.rules.length} rules from ${pendingImport.fileName}`
+    );
+  };
+
   const handleClearHistory = async () => {
     await repo.clearHistory();
+    await loadOverview();
     notify('Cleared local browsing history');
   };
 
@@ -333,6 +417,18 @@ export function DashboardApp() {
           </div>
 
           <nav className="space-y-1" aria-label="Dashboard navigation">
+            <button
+              type="button"
+              onClick={() => setNav('overview')}
+              className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-semibold transition cursor-pointer ${
+                nav === 'overview'
+                  ? 'bg-[#242424] text-white'
+                  : 'text-[#b3b3b3] hover:text-white hover:bg-white/[0.04]'
+              }`}
+            >
+              <BarChart3 className="w-4 h-4" />
+              <span>Overview</span>
+            </button>
             <button
               type="button"
               onClick={() => setNav('rules')}
@@ -444,7 +540,16 @@ export function DashboardApp() {
             </div>
           )}
 
-          {nav === 'rules' ? (
+          {nav === 'overview' ? (
+            <OverviewTab
+              snapshot={overview}
+              categories={config?.categories ?? []}
+              activeMode={activeMode}
+              loading={overviewLoading}
+              onRefresh={() => void loadOverview()}
+              onOpenRules={() => setNav('rules')}
+            />
+          ) : nav === 'rules' ? (
             <>
               <header className="flex flex-wrap items-end justify-between gap-4 mb-8">
                 <div>
@@ -805,6 +910,22 @@ export function DashboardApp() {
                         <Download className="w-3.5 h-3.5" />
                         Export Config JSON
                       </button>
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        accept="application/json,.json"
+                        onChange={(e) => void handleImportFileChange(e)}
+                        className="hidden"
+                        aria-label="Import config JSON file"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => fileInputRef.current?.click()}
+                        className="inline-flex items-center gap-2 rounded-full bg-[#242424] hover:bg-[#2a2a2a] border border-white/10 px-4 py-2 text-xs font-semibold text-white cursor-pointer"
+                      >
+                        <Upload className="w-3.5 h-3.5" />
+                        Import Config JSON
+                      </button>
                       <button
                         type="button"
                         onClick={() => void handleClearHistory()}
@@ -814,6 +935,55 @@ export function DashboardApp() {
                         Clear Usage History
                       </button>
                     </div>
+
+                    {importError && (
+                      <div
+                        role="alert"
+                        className="rounded-xl bg-[#EF4444]/15 border border-[#EF4444]/30 px-4 py-3 text-xs text-[#FCA5A5]"
+                      >
+                        <strong className="font-semibold text-white">
+                          Import failed:
+                        </strong>{' '}
+                        {importError}
+                      </div>
+                    )}
+
+                    {pendingImport && (
+                      <div className="rounded-xl bg-[#121212] border border-[#1ED760]/40 p-4 space-y-3">
+                        <div className="text-xs text-[#d4d4d4]">
+                          <div className="font-bold text-white mb-1">
+                            Ready to import{' '}
+                            <span className="font-mono text-[#1ED760]">
+                              {pendingImport.fileName}
+                            </span>
+                          </div>
+                          <p className="text-[#b3b3b3] tabular-nums">
+                            {pendingImport.bundle.rules.length} rules ·{' '}
+                            {pendingImport.bundle.modes.length} modes ·{' '}
+                            {pendingImport.bundle.categories.length} categories
+                            · schema v{pendingImport.bundle.schemaVersion}. This
+                            replaces your current local rules and settings (usage
+                            history is kept).
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => void handleConfirmImport()}
+                            className="rounded-full bg-[#1ED760] hover:bg-[#1FDF64] text-black text-xs font-bold px-4 py-2 cursor-pointer"
+                          >
+                            Apply Import
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setPendingImport(null)}
+                            className="rounded-full bg-[#242424] hover:bg-[#2a2a2a] text-white text-xs font-semibold px-4 py-2 cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </form>
               )}

@@ -61,3 +61,42 @@ export function formatCountdown(ms: number): string {
   }
   return seconds > 0 ? `${minutes}m ${seconds}s` : `${minutes}m`;
 }
+
+/**
+ * Returns local calendar YYYY-MM-DD keys for the last `days` days (oldest to newest),
+ * inclusive of the date containing `nowMs`.
+ */
+export function getRecentDateKeys(
+  days: number,
+  nowMs: number = Date.now()
+): string[] {
+  const count = Math.max(1, Math.floor(days));
+  const keys: string[] = [];
+  const base = new Date(nowMs);
+  base.setHours(12, 0, 0, 0); // noon avoids DST edge shifts
+  for (let i = count - 1; i >= 0; i -= 1) {
+    const d = new Date(base.getTime() - i * 86_400_000);
+    keys.push(getLocalDateKey(d.getTime()));
+  }
+  return keys;
+}
+
+/**
+ * Formats a YYYY-MM-DD key into a short weekday label (e.g. "Mon", "Tue").
+ */
+export function formatShortWeekday(dateKey: string): string {
+  const [y, m, d] = dateKey.split('-').map(Number);
+  if (!y || !m || !d) return dateKey;
+  const dt = new Date(y, m - 1, d, 12, 0, 0, 0);
+  return dt.toLocaleDateString(undefined, { weekday: 'short' });
+}
+
+/**
+ * Formats a YYYY-MM-DD key into a short month/day label (e.g. "Dec 23").
+ */
+export function formatShortDateLabel(dateKey: string): string {
+  const [y, m, d] = dateKey.split('-').map(Number);
+  if (!y || !m || !d) return dateKey;
+  const dt = new Date(y, m - 1, d, 12, 0, 0, 0);
+  return dt.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}

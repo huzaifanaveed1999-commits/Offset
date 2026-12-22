@@ -267,6 +267,22 @@ export default defineBackground(() => {
             return engine.getLiveState();
           case 'GET_TODAY_STATS':
             return storage.getTodayStats(getLocalDateKey(Date.now()));
+          case 'GET_OVERVIEW_STATS': {
+            const now = Date.now();
+            const state = await storage.getTrackingState();
+            const liveExtra =
+              state.status === 'tracking' &&
+              state.domain &&
+              state.categoryId &&
+              state.lastCheckpointAt !== null
+                ? {
+                    domain: state.domain,
+                    categoryId: state.categoryId,
+                    ms: Math.max(0, now - state.lastCheckpointAt),
+                  }
+                : undefined;
+            return storage.getOverviewSnapshot(message.days ?? 7, now, liveExtra);
+          }
           case 'SET_ACTIVE_MODE':
             await engine.setActiveMode(message.modeId);
             return { ok: true as const };

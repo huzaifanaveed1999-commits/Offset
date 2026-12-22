@@ -1,4 +1,10 @@
 import {
+  buildDailySummary,
+  buildOverviewSnapshot,
+  type LiveExtraMs,
+  type OverviewSnapshot,
+} from '../analytics/rollups';
+import {
   createDefaultConfigBundle,
   createInitialTrackingState,
   DEFAULT_CATEGORIES,
@@ -12,6 +18,7 @@ import type {
   ActiveTrackingState,
   Category,
   ConfigBundle,
+  DailySummary,
   FocusMode,
   InterruptionEvent,
   ModeRuleOverride,
@@ -22,7 +29,10 @@ import type {
   UserSettings,
   WebsiteRule,
 } from '../types';
+import { getLocalDateKey, getRecentDateKeys } from '../utils/time';
 import { createOffsetDB, type OffsetDB } from './db';
+
+export type { LiveExtraMs };
 
 export const STORAGE_KEYS = {
   schemaVersion: 'offset:schemaVersion',
@@ -36,15 +46,10 @@ export const STORAGE_KEYS = {
   trackingState: 'offset:trackingState',
 } as const;
 
-export interface LiveExtraMs {
-  domain: string;
-  categoryId: string;
-  ms: number;
-}
-
 export interface StorageRepository {
   ensureInitialized(): Promise<void>;
   getConfig(): Promise<ConfigBundle>;
+  replaceConfig(bundle: ConfigBundle): Promise<void>;
   saveRules(rules: WebsiteRule[]): Promise<void>;
   saveSettings(settings: UserSettings): Promise<void>;
   saveTempExceptions(exceptions: TempException[]): Promise<void>;
@@ -54,9 +59,20 @@ export interface StorageRepository {
   closeOrphanSessions(fallbackEndTime?: number): Promise<number>;
   recordInterruptionEvent(event: InterruptionEvent): Promise<void>;
   getTodayStats(dateKey: string, liveExtra?: LiveExtraMs): Promise<TodayStats>;
+  getOverviewSnapshot(
+    days?: number,
+    nowMs?: number,
+    liveExtra?: LiveExtraMs
+  ): Promise<OverviewSnapshot>;
+  upsertDailySummary(summary: DailySummary): Promise<void>;
+  getDailySummaries(dateKeys: string[]): Promise<DailySummary[]>;
   clearHistory(): Promise<void>;
   getUsageSessionsByDate(dateKey: string): Promise<UsageSession[]>;
+  getUsageSessionsByDateRange(dateKeys: string[]): Promise<UsageSession[]>;
   getInterruptionEventsByDate(dateKey: string): Promise<InterruptionEvent[]>;
+  getInterruptionEventsByDateRange(
+    dateKeys: string[]
+  ): Promise<InterruptionEvent[]>;
 }
 
 function computeTodayStats(
@@ -227,6 +243,19 @@ export class ChromeStorageRepository implements StorageRepository {
     };
   }
 
+  async replaceConfig(bundle: ConfigBundle): Promise<void> {
+    await chrome.storage.local.set({
+      [STORAGE_KEYS.schemaVersion]: bundle.schemaVersion,
+      [STORAGE_KEYS.categories]: bundle.categories,
+      [STORAGE_KEYS.rules]: bundle.rules,
+      [STORAGE_KEYS.modes]: bundle.modes,
+      [STORAGE_KEYS.modeOverrides]: bundle.modeOverrides,
+      [STORAGE_KEYS.schedules]: bundle.schedules,
+      [STORAGE_KEYS.tempExceptions]: bundle.tempExceptions,
+      [STORAGE_KEYS.settings]: bundle.settings,
+    });
+  }
+
   async saveRules(rules: WebsiteRule[]): Promise<void> {
     await chrome.storage.local.set({ [STORAGE_KEYS.rules]: rules });
   }
@@ -283,6 +312,13 @@ export class ChromeStorageRepository implements StorageRepository {
     return this.db.usageSessions.where('dateKey').equals(dateKey).toArray();
   }
 
+  async getUsageSessionsByDateRange(
+    dateKeys: string[]
+  ): Promise<UsageSession[]> {
+    if (dateKeys.length === 0) return [];
+    return this.db.usageSessions.where('dateKey').anyOf(dateKeys).toArray();
+  }
+
   async getInterruptionEventsByDate(
     dateKey: string
   ): Promise<InterruptionEvent[]> {
@@ -290,6 +326,62 @@ export class ChromeStorageRepository implements StorageRepository {
       .where('dateKey')
       .equals(dateKey)
       .toArray();
+  }
+
+  async getInterruptionEventsByDateRange(
+    dateKeys: string[]
+  ): Promise<InterruptionEvent[]> {
+    if (dateKeys.length === 0) return [];
+    return this.db.interruptionEvents
+      .where('dateKey')
+      .anyOf(dateKeys)
+      .toArray();
+  }
+
+  async upsertDailySummary(summary: DailySummary): Promise<void> {
+    await this.db.dailySummaries.put(summary);
+  }
+
+  async getDailySummaries(dateKeys: string[]): Promise<DailySummary[]> {
+    if (dateKeys.length === 0) return [];
+    return this.db.dailySummaries.where('dateKey').anyOf(dateKeys).toArray();
+  }
+
+  async getOverviewSnapshot(
+    days = 7,
+    nowMs = Date.now(),
+    liveExtra?: LiveExtraMs
+  ): Promise<OverviewSnapshot> {
+    const todayKey = getLocalDateKey(nowMs);
+    const dateKeys = getRecentDateKeys(days, nowMs);
+    const [config, sessions, events] = await Promise.all([
+      this.getConfig(),
+      this.getUsageSessionsByDateRange(dateKeys),
+      this.getInterruptionEventsByDateRange(dateKeys),
+    ]);
+
+    const snapshot = buildOverviewSnapshot({
+      dateKeys,
+      todayKey,
+      categories: config.categories,
+      sessions,
+      events,
+      liveExtra,
+    });
+
+    const rollupsToPersist = snapshot.dailySeries.map((day) =>
+      day.dateKey === todayKey && liveExtra && liveExtra.ms > 0
+        ? buildDailySummary(
+            todayKey,
+            config.categories,
+            sessions.filter((s) => s.dateKey === todayKey),
+            events.filter((ev) => ev.dateKey === todayKey)
+          )
+        : day
+    );
+    await this.db.dailySummaries.bulkPut(rollupsToPersist);
+
+    return snapshot;
   }
 
   async getTodayStats(
@@ -350,6 +442,10 @@ export class InMemoryStorageRepository implements StorageRepository {
     return structuredClone(this.config);
   }
 
+  async replaceConfig(bundle: ConfigBundle): Promise<void> {
+    this.config = structuredClone(bundle);
+  }
+
   async saveRules(rules: WebsiteRule[]): Promise<void> {
     this.config.rules = structuredClone(rules);
   }
@@ -394,6 +490,13 @@ export class InMemoryStorageRepository implements StorageRepository {
     return this.db.usageSessions.where('dateKey').equals(dateKey).toArray();
   }
 
+  async getUsageSessionsByDateRange(
+    dateKeys: string[]
+  ): Promise<UsageSession[]> {
+    if (dateKeys.length === 0) return [];
+    return this.db.usageSessions.where('dateKey').anyOf(dateKeys).toArray();
+  }
+
   async getInterruptionEventsByDate(
     dateKey: string
   ): Promise<InterruptionEvent[]> {
@@ -401,6 +504,61 @@ export class InMemoryStorageRepository implements StorageRepository {
       .where('dateKey')
       .equals(dateKey)
       .toArray();
+  }
+
+  async getInterruptionEventsByDateRange(
+    dateKeys: string[]
+  ): Promise<InterruptionEvent[]> {
+    if (dateKeys.length === 0) return [];
+    return this.db.interruptionEvents
+      .where('dateKey')
+      .anyOf(dateKeys)
+      .toArray();
+  }
+
+  async upsertDailySummary(summary: DailySummary): Promise<void> {
+    await this.db.dailySummaries.put(structuredClone(summary));
+  }
+
+  async getDailySummaries(dateKeys: string[]): Promise<DailySummary[]> {
+    if (dateKeys.length === 0) return [];
+    return this.db.dailySummaries.where('dateKey').anyOf(dateKeys).toArray();
+  }
+
+  async getOverviewSnapshot(
+    days = 7,
+    nowMs = Date.now(),
+    liveExtra?: LiveExtraMs
+  ): Promise<OverviewSnapshot> {
+    const todayKey = getLocalDateKey(nowMs);
+    const dateKeys = getRecentDateKeys(days, nowMs);
+    const [sessions, events] = await Promise.all([
+      this.getUsageSessionsByDateRange(dateKeys),
+      this.getInterruptionEventsByDateRange(dateKeys),
+    ]);
+
+    const snapshot = buildOverviewSnapshot({
+      dateKeys,
+      todayKey,
+      categories: this.config.categories,
+      sessions,
+      events,
+      liveExtra,
+    });
+
+    const rollupsToPersist = snapshot.dailySeries.map((day) =>
+      day.dateKey === todayKey && liveExtra && liveExtra.ms > 0
+        ? buildDailySummary(
+            todayKey,
+            this.config.categories,
+            sessions.filter((s) => s.dateKey === todayKey),
+            events.filter((ev) => ev.dateKey === todayKey)
+          )
+        : day
+    );
+    await this.db.dailySummaries.bulkPut(rollupsToPersist);
+
+    return snapshot;
   }
 
   async getTodayStats(
