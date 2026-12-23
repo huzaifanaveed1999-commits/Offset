@@ -253,6 +253,25 @@ export function PopupApp() {
   const totalInterrupts = stats?.interruptionsTotal ?? 0;
   const exitsTotal = (stats?.exitsCount ?? 0) + (stats?.breaksCount ?? 0);
 
+  // Live Cross-Site Global Distraction Pool readout
+  const poolEnabled = live?.settings.globalDistractionPoolEnabled !== false;
+  const poolLimitMs =
+    Math.max(60, live?.settings.globalDistractionLimitSec ?? 900) * 1000;
+  const poolEntry = state?.ruleTimers?.['__global_distracting__'];
+  const isCurrentDistracting =
+    activeCategory?.polarity === 'distracting' &&
+    state?.status === 'tracking' &&
+    state.effectiveIntervalSec !== null;
+  const poolUsedMs =
+    (poolEntry?.accumulatedMs ?? 0) + (isCurrentDistracting ? liveDeltaMs : 0);
+  const poolThresholdMs = poolEntry?.nextThresholdMs ?? poolLimitMs;
+  const poolRemainingMs = Math.max(0, poolThresholdMs - poolUsedMs);
+  const poolCycleUsedMs = Math.max(0, poolLimitMs - poolRemainingMs);
+  const poolPct =
+    poolLimitMs > 0
+      ? Math.min(100, Math.round((poolCycleUsedMs / poolLimitMs) * 100))
+      : 0;
+
   return (
     <div className="w-[380px] min-h-[520px] bg-[#121212] text-white flex flex-col relative overflow-hidden">
       {/* Subtle mode-tinted ambient top gradient */}
@@ -295,7 +314,7 @@ export function PopupApp() {
             {modeMenuOpen && (
               <div
                 role="listbox"
-                className="absolute right-0 mt-1.5 w-44 rounded-xl bg-[#242424] border border-white/10 shadow-2xl p-1.5 z-50"
+                className="absolute right-0 mt-1.5 w-60 rounded-xl bg-[#242424] border border-white/10 shadow-2xl p-1.5 z-50"
               >
                 {live?.modes.map((mode) => (
                   <button
@@ -304,20 +323,27 @@ export function PopupApp() {
                     role="option"
                     aria-selected={mode.id === activeMode?.id}
                     onClick={() => void handleModeChange(mode.id)}
-                    className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left text-xs font-medium transition cursor-pointer ${
+                    className={`w-full flex flex-col gap-0.5 px-2.5 py-2 rounded-lg text-left transition cursor-pointer ${
                       mode.id === activeMode?.id
                         ? 'bg-white/10 text-white'
                         : 'text-[#b3b3b3] hover:bg-white/[0.06] hover:text-white'
                     }`}
                   >
-                    <span
-                      className="w-2 h-2 rounded-full shrink-0"
-                      style={{ backgroundColor: mode.color }}
-                    />
-                    <span className="flex-1">{mode.name}</span>
-                    <span className="text-[10px] text-[#727272] tabular-nums">
-                      {mode.globalIntervalMultiplier}×
-                    </span>
+                    <div className="flex items-center gap-2 text-xs font-semibold">
+                      <span
+                        className="w-2 h-2 rounded-full shrink-0"
+                        style={{ backgroundColor: mode.color }}
+                      />
+                      <span className="flex-1 text-white">{mode.name}</span>
+                      <span className="text-[10px] text-[#727272] tabular-nums">
+                        {mode.globalIntervalMultiplier}×
+                      </span>
+                    </div>
+                    {mode.description && (
+                      <span className="text-[10px] text-[#9a9a9a] pl-4 leading-snug">
+                        {mode.description}
+                      </span>
+                    )}
                   </button>
                 ))}
               </div>
@@ -631,6 +657,37 @@ export function PopupApp() {
             className="w-full rounded-lg bg-[#242424] border border-white/[0.08] px-2.5 py-1.5 text-xs text-white placeholder-[#727272] focus:border-[#1ED760] focus:outline-none"
           />
         </section>
+
+        {/* Cross-Site Global Distraction Pool */}
+        {poolEnabled && (
+          <section className="rounded-xl bg-[#181818] border border-white/[0.06] px-3 py-2.5">
+            <div className="flex items-center justify-between text-[11px] mb-1.5">
+              <span className="font-semibold text-[#b3b3b3]">
+                Global Distraction Pool
+              </span>
+              <span className="tabular-nums font-bold text-white">
+                {formatHumanDuration(poolCycleUsedMs)}{' '}
+                <span className="text-[#727272] font-normal">
+                  / {formatHumanDuration(poolLimitMs)}
+                </span>
+              </span>
+            </div>
+            <div className="h-1.5 w-full rounded-full bg-white/[0.07] overflow-hidden">
+              <div
+                className="h-full rounded-full transition-all duration-500"
+                style={{
+                  width: `${poolPct}%`,
+                  backgroundColor:
+                    poolPct >= 85
+                      ? '#EF4444'
+                      : poolPct >= 60
+                        ? '#F59E0B'
+                        : '#1ED760',
+                }}
+              />
+            </div>
+          </section>
+        )}
 
         {/* Today's Compact Summary */}
         <section className="grid grid-cols-3 gap-2">

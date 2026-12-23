@@ -607,10 +607,10 @@ describe('TrackerEngine', () => {
     for (const tab of hops) {
       h.setActiveTab(tab);
       await h.engine.syncActiveTab({ ...tab, focused: true });
-      h.advance(4 * 60_000); // 4m each, strictly under every individual limit
+      h.advance(3 * 60_000); // 3m each, strictly under every individual limit
     }
 
-    // 5 * 4m = 20m combined distracting time hits the global distraction pool!
+    // 5 * 3m = 15m combined distracting time hits the default 15m global distraction pool!
     await h.engine.onInterruptAlarm();
     expect(h.shownInterruptions).toHaveLength(1);
     expect(h.shownInterruptions[0]?.payload.triggeredByGlobalPool).toBe(true);

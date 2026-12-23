@@ -1124,6 +1124,16 @@ export class TrackerEngine {
       };
       pruned.push(exception);
       await this.deps.storage.saveTempExceptions(pruned);
+      const pool = state.ruleTimers?.[GLOBAL_POOL_KEY];
+      if (
+        pool &&
+        pool.dateKey === getLocalDateKey(now) &&
+        pool.accumulatedMs >= pool.nextThresholdMs
+      ) {
+        pool.nextThresholdMs =
+          pool.accumulatedMs +
+          Math.max(60, config.settings.globalDistractionLimitSec ?? 900) * 1000;
+      }
       state.nextInterruptAt = null;
       state.effectiveIntervalSec = null;
       await this.upsertSessionFromState(state, config.settings.activeModeId, null);

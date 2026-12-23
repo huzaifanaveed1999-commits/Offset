@@ -222,6 +222,19 @@ export const DEFAULT_WEBSITE_RULES: WebsiteRule[] = [
     createdAt: SEED_TS,
     updatedAt: SEED_TS,
   },
+  {
+    id: 'rule-chatgpt',
+    domain: 'chatgpt.com',
+    categoryId: 'communication',
+    intervalSec: 600,
+    snoozeDurationSec: 300,
+    maxSnoozes: 3,
+    interruptionStyle: 'ladder',
+    enabled: true,
+    trackWhenAudible: false,
+    createdAt: SEED_TS,
+    updatedAt: SEED_TS,
+  },
 ];
 
 export const DEFAULT_MODE_OVERRIDES: ModeRuleOverride[] = [
@@ -250,7 +263,7 @@ export const DEFAULT_SETTINGS: UserSettings = {
   manualModeOverrideUntil: null,
   focusAnchor: '',
   globalDistractionPoolEnabled: true,
-  globalDistractionLimitSec: 1200,
+  globalDistractionLimitSec: 900,
 };
 
 export function createInitialTrackingState(): ActiveTrackingState {
