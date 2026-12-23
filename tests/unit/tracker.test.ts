@@ -190,7 +190,7 @@ describe('TrackerEngine', () => {
     expect(h.shownInterruptions).toHaveLength(1);
     expect(h.shownInterruptions[0]?.payload.domain).toBe('reddit.com');
     expect(h.shownInterruptions[0]?.payload.elapsedMs).toBe(300_000);
-    expect(h.shownInterruptions[0]?.payload.stage).toBe('floating');
+    expect(h.shownInterruptions[0]?.payload.stage).toBe('modal');
   });
 
   it('deduplicates repeated interrupt alarms while an overlay is open', async () => {
@@ -212,10 +212,10 @@ describe('TrackerEngine', () => {
     h.setActiveTab(tab);
     await h.engine.syncActiveTab({ ...tab, focused: true });
 
-    // Trigger 1: Floating
+    // Trigger 1: Modal (screen-blocking check-in)
     h.advance(300_000);
     await h.engine.onInterruptAlarm();
-    expect(h.shownInterruptions[0]?.payload.stage).toBe('floating');
+    expect(h.shownInterruptions[0]?.payload.stage).toBe('modal');
 
     await h.engine.handleInterruptionAction({
       interruptionId: h.shownInterruptions[0]!.payload.interruptionId,
@@ -368,7 +368,7 @@ describe('TrackerEngine', () => {
     expect(h.shownInterruptions).toHaveLength(1);
     expect(h.shownInterruptions[0]?.payload.domain).toBe('youtube.com');
     expect(h.shownInterruptions[0]?.payload.elapsedMs).toBe(15 * 60_000);
-    expect(h.shownInterruptions[0]?.payload.stage).toBe('floating');
+    expect(h.shownInterruptions[0]?.payload.stage).toBe('modal');
   });
 
   it('preserves snooze count and remaining snooze window across tab switches', async () => {

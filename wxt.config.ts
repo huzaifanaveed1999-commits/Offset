@@ -20,6 +20,7 @@ export default defineConfig({
       'idle',
       'webNavigation',
       'notifications',
+      'scripting',
     ],
     host_permissions: ['http://*/*', 'https://*/*'],
     icons: {

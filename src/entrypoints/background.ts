@@ -63,12 +63,26 @@ export default defineBackground(() => {
     tabId: number,
     payload: ShowInterruptionPayload
   ): Promise<boolean> {
+    const msg: ContentMessage = { type: 'SHOW_INTERRUPTION', payload };
     try {
-      const msg: ContentMessage = { type: 'SHOW_INTERRUPTION', payload };
       const res = (await chrome.tabs.sendMessage(tabId, msg)) as
         | { rendered?: boolean }
         | undefined;
-      return Boolean(res?.rendered);
+      if (res?.rendered) return true;
+    } catch {
+      // Content script may not be attached yet on already-open tabs after install/reload.
+    }
+
+    try {
+      await chrome.scripting.executeScript({
+        target: { tabId },
+        files: ['content-scripts/content.js'],
+      });
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      const retry = (await chrome.tabs.sendMessage(tabId, msg)) as
+        | { rendered?: boolean }
+        | undefined;
+      return Boolean(retry?.rendered);
     } catch {
       return false;
     }
@@ -156,15 +170,36 @@ export default defineBackground(() => {
     }
   }
 
+  let shortInterruptTimer: ReturnType<typeof setTimeout> | null = null;
+
   const engine = new TrackerEngine({
     storage,
     clock: { now: () => Date.now() },
     alarms: {
       async scheduleInterrupt(whenMs: number) {
-        const target = Math.max(Date.now() + 500, whenMs);
+        if (shortInterruptTimer !== null) {
+          clearTimeout(shortInterruptTimer);
+          shortInterruptTimer = null;
+        }
+        const delayMs = Math.max(500, whenMs - Date.now());
+        const target = Date.now() + delayMs;
         await chrome.alarms.create(ALARM_INTERRUPT, { when: target });
+        // Companion setTimeout ensures sub-minute intervals fire accurately
+        // even when chrome.alarms clamps short delays in MV3.
+        if (delayMs <= 65_000) {
+          shortInterruptTimer = setTimeout(() => {
+            shortInterruptTimer = null;
+            void enqueue(async () => {
+              await engine.onInterruptAlarm();
+            });
+          }, delayMs);
+        }
       },
       async clearInterrupt() {
+        if (shortInterruptTimer !== null) {
+          clearTimeout(shortInterruptTimer);
+          shortInterruptTimer = null;
+        }
         await chrome.alarms.clear(ALARM_INTERRUPT);
       },
     },
@@ -207,11 +242,31 @@ export default defineBackground(() => {
     }
   }
 
+  async function injectIntoExistingTabs(): Promise<void> {
+    try {
+      const tabs = await chrome.tabs.query({
+        url: ['http://*/*', 'https://*/*'],
+      });
+      for (const tab of tabs) {
+        if (tab.id === undefined) continue;
+        await chrome.scripting
+          .executeScript({
+            target: { tabId: tab.id },
+            files: ['content-scripts/content.js'],
+          })
+          .catch(() => undefined);
+      }
+    } catch {
+      // Ignore restricted tabs.
+    }
+  }
+
   // Register ALL listeners synchronously per MV3 requirements.
   chrome.runtime.onInstalled.addListener(() => {
     ensureHeartbeatAlarm();
     void enqueue(async () => {
       await cleanupOrphanVoiceSession();
+      await injectIntoExistingTabs();
       await engine.onBrowserStartup();
     });
   });

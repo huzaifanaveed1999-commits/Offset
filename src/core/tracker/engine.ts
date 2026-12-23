@@ -431,9 +431,10 @@ export class TrackerEngine {
     if (style === 'floating' || style === 'modal' || style === 'veil') {
       return style;
     }
-    // Escalating Friction Ladder
+    // Escalating Friction Ladder:
+    // Start with a clear, screen-blocking centered modal so check-ins are impossible
+    // to miss, then escalate to the full-page frosted veil once snooze limit hits.
     if (maxSnoozes <= 0 || snoozeCount >= maxSnoozes) return 'veil';
-    if (snoozeCount === 0) return 'floating';
     return 'modal';
   }
 
