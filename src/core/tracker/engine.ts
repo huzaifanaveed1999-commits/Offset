@@ -84,7 +84,7 @@ function getActiveMode(config: ConfigBundle) {
       id: 'normal',
       name: 'Normal',
       description: '',
-      color: '#1ED760',
+      color: '#6BA882',
       globalIntervalMultiplier: 1.0,
       isDefault: true,
       isSystem: true,

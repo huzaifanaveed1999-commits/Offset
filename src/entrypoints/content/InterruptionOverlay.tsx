@@ -24,6 +24,13 @@ const MODAL_INTENT_OPTIONS = [
   { label: 'Finish thread (+10m)', tag: 'Finish thread', durationSec: 600 },
 ] as const;
 
+function getHardwareDotColor(modeName: string): string {
+  const name = modeName.trim().toLowerCase();
+  if (name.includes('focus')) return '#E26D43';
+  if (name.includes('free')) return '#D6A14A';
+  return '#6BA882';
+}
+
 function formatReturnLabel(tab: { domain: string; title?: string }): string {
   const raw = tab.title?.trim() || tab.domain;
   if (raw.length <= 28) return raw;
@@ -42,22 +49,26 @@ function formatSprintCountdown(ms: number): string {
   return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
 }
 
-function BreathingRing({ progress }: { progress: number }) {
-  const radius = 7;
-  const circumference = 2 * Math.PI * radius;
-  const offset = circumference * (1 - Math.max(0, Math.min(1, progress)));
+function BreathingProgressLine({
+  progress,
+  centered = false,
+}: {
+  progress: number;
+  centered?: boolean;
+}) {
+  const pct = Math.max(0, Math.min(100, progress * 100));
   return (
-    <svg className="offset-ring" viewBox="0 0 18 18" aria-hidden="true">
-      <circle className="offset-ring-track" cx="9" cy="9" r={radius} />
-      <circle
-        className="offset-ring-fill"
-        cx="9"
-        cy="9"
-        r={radius}
-        strokeDasharray={circumference}
-        strokeDashoffset={offset}
-      />
-    </svg>
+    <div
+      className={`offset-breath-wrap${centered ? ' offset-breath-wrap--veil' : ''}`}
+      aria-hidden="true"
+    >
+      <div className="offset-breath-track">
+        <div
+          className="offset-breath-fill"
+          style={{ width: `${pct.toFixed(1)}%` }}
+        />
+      </div>
+    </div>
   );
 }
 
@@ -110,7 +121,8 @@ export function InterruptionOverlay({
     0,
     Math.ceil((delaySec * 1000 - elapsedDelayMs) / 1000)
   );
-  const progress = delaySec === 0 ? 1 : Math.min(1, elapsedDelayMs / (delaySec * 1000));
+  const progress =
+    delaySec === 0 ? 1 : Math.min(1, elapsedDelayMs / (delaySec * 1000));
 
   useEffect(() => {
     leaveBtnRef.current?.focus({ preventScroll: true });
@@ -140,6 +152,7 @@ export function InterruptionOverlay({
   const returnLabel = payload.returnTab
     ? formatReturnLabel(payload.returnTab)
     : null;
+  const modeDotColor = getHardwareDotColor(payload.modeName);
 
   if (payload.stage === 'focus_block') {
     const sprintRemainingMs = payload.focusSprintEndsAt
@@ -167,12 +180,12 @@ export function InterruptionOverlay({
             aria-hidden="true"
           >
             <svg
-              width="28"
-              height="28"
+              width="22"
+              height="22"
               viewBox="0 0 24 24"
               fill="none"
-              stroke="#6366F1"
-              strokeWidth="2"
+              stroke="#E26D43"
+              strokeWidth="1.75"
               strokeLinecap="round"
               strokeLinejoin="round"
             >
@@ -182,12 +195,12 @@ export function InterruptionOverlay({
             </svg>
           </div>
 
-          <h2 className="offset-title-lg">Blocked during Focus Mode</h2>
+          <h2 className="offset-title-lg">You&apos;re in a Focus sprint</h2>
           <p className="offset-subtitle offset-subtitle--center">
             <span className="offset-domain-pill offset-domain-pill--focus">
               {payload.domain}
             </span>{' '}
-            is paused while you protect your focus.
+            is paused quietly while you protect this block.
           </p>
 
           {sprintRemainingMs !== null && (
@@ -254,10 +267,6 @@ export function InterruptionOverlay({
         aria-label={`Offset check-in for ${payload.domain}`}
       >
         <div className="offset-card offset-card--floating">
-          <div
-            className="offset-glow"
-            style={{ background: payload.modeColor }}
-          />
           <div className="offset-brand-row">
             <div className="offset-brand-left">
               <span className="offset-logo-mark" aria-hidden="true" />
@@ -266,7 +275,7 @@ export function InterruptionOverlay({
             <span className="offset-badge">
               <span
                 className="offset-badge-dot"
-                style={{ background: payload.modeColor }}
+                style={{ background: modeDotColor }}
               />
               {payload.modeName}
             </span>
@@ -274,15 +283,17 @@ export function InterruptionOverlay({
 
           <h2 className="offset-title-sm">
             <span className="offset-mono">{elapsedLabel}</span> on{' '}
-            <span className="offset-domain-pill">{payload.domain}</span>
+            <span className="offset-domain-pill offset-domain-pill--sage">
+              {payload.domain}
+            </span>
             {payload.urlPattern && (
               <span className="offset-pattern">{payload.urlPattern}</span>
             )}
           </h2>
           <p className="offset-subtitle">
             {payload.triggeredByGlobalPool
-              ? 'Cross-site distraction limit reached. Still intentional?'
-              : `Limit reached (${limitLabel}). Still intentional?`}
+              ? 'Cross-site limit reached. Still here on purpose?'
+              : `You've reached your ${limitLabel} limit. Still here on purpose?`}
           </p>
 
           <div className="offset-actions-row">
@@ -333,18 +344,13 @@ export function InterruptionOverlay({
                 I&apos;m using this intentionally (+30m)
               </button>
             ) : stage1ConfirmLeftSec > 0 ? (
-              <button
-                type="button"
-                disabled
-                className="offset-link-btn"
-              >
+              <button type="button" disabled className="offset-link-btn">
                 Confirm +30m in {stage1ConfirmLeftSec}s…
               </button>
             ) : (
               <button
                 type="button"
-                className="offset-link-btn"
-                style={{ color: '#1ed760', fontWeight: 700 }}
+                className="offset-link-btn offset-link-btn--confirm"
                 onClick={() =>
                   onAction('intentional', {
                     intentTag: 'Intentional session',
@@ -379,10 +385,6 @@ export function InterruptionOverlay({
         aria-label={`Offset intentional pause for ${payload.domain}`}
       >
         <div className="offset-card offset-card--modal">
-          <div
-            className="offset-glow"
-            style={{ background: payload.modeColor }}
-          />
           <div className="offset-brand-row">
             <div className="offset-brand-left">
               <span className="offset-logo-mark" aria-hidden="true" />
@@ -393,12 +395,11 @@ export function InterruptionOverlay({
             </span>
           </div>
 
-          <h2 className="offset-title-md">
-            Was this still intentional on{' '}
-            <span className="offset-domain-pill">{payload.domain}</span>?
-          </h2>
+          <h2 className="offset-title-md">Pause for a moment</h2>
           <p className="offset-subtitle">
-            Take one slow breath before choosing your next step.
+            You&apos;ve been on{' '}
+            <span className="offset-domain-pill">{payload.domain}</span> past
+            your limit. Take a slow breath before choosing your next step.
           </p>
 
           {payload.focusAnchor && (
@@ -494,11 +495,11 @@ export function InterruptionOverlay({
                 })
               }
             >
-              {!unlocked && <BreathingRing progress={progress} />}
               {unlocked
                 ? `Continue for ${continueMinutes} min`
-                : `Pause… continue unlocks in ${remainingSec}s`}
+                : `Continue unlocks in ${remainingSec}s`}
             </button>
+            {!unlocked && <BreathingProgressLine progress={progress} />}
           </div>
 
           <div className="offset-links-row">
@@ -533,7 +534,7 @@ export function InterruptionOverlay({
     );
   }
 
-  // Stage 3: Full-page frosted veil
+  // Stage 3: Full-page warm matte veil
   return (
     <div
       className="offset-backdrop offset-backdrop--veil"
@@ -546,13 +547,15 @@ export function InterruptionOverlay({
           <span className="offset-veil-dot" />
         </div>
         <h2 className="offset-title-lg">
-          You&apos;ve spent{' '}
-          <span className="offset-mono">{elapsedLabel}</span> on{' '}
-          {payload.domain}
+          Step back from {payload.domain}
         </h2>
         <p className="offset-subtitle offset-subtitle--center">
-          You reached {checkInNumber} check-ins on this visit. Ready to step
-          away and reset?
+          You&apos;ve spent{' '}
+          <span className="offset-mono" style={{ color: '#f3efe8' }}>
+            {elapsedLabel}
+          </span>{' '}
+          across {checkInNumber} check-ins on this visit. Ready to close the
+          loop and reset?
         </p>
 
         {payload.focusAnchor && (
@@ -609,6 +612,7 @@ export function InterruptionOverlay({
               ? "I'm using this intentionally (grant 15m)"
               : `Intentional override unlocks in ${remainingSec}s…`}
           </button>
+          {!unlocked && <BreathingProgressLine progress={progress} centered />}
         </div>
       </div>
     </div>

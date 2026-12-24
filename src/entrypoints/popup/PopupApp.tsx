@@ -4,13 +4,18 @@ import {
   Clock,
   Eye,
   EyeOff,
+  Pause,
   Plus,
+  Settings,
   ShieldCheck,
-  Sparkles,
   Square,
   Timer,
 } from 'lucide-react';
-import type { LiveStateResponse, WebsiteRule } from '@/core/types';
+import type {
+  LiveStateResponse,
+  SiteTimerState,
+  WebsiteRule,
+} from '@/core/types';
 import {
   formatCountdown,
   formatDuration,
@@ -25,22 +30,48 @@ const SPRINT_PRESETS = [
   { label: '15m', durationMs: 15 * 60 * 1000 },
   { label: '25m', durationMs: 25 * 60 * 1000 },
   { label: '45m', durationMs: 45 * 60 * 1000 },
+  { label: '60m', durationMs: 60 * 60 * 1000 },
 ] as const;
 
 const STATE_ORDER = ['free_time', 'normal', 'focus'] as const;
-const STATE_FALLBACKS: Record<string, { name: string; color: string }> = {
-  free_time: { name: 'Free Time', color: '#F59E0B' },
-  normal: { name: 'Balanced', color: '#1ED760' },
-  focus: { name: 'Focus', color: '#6366F1' },
+const STATE_PALETTE: Record<string, { name: string; color: string }> = {
+  free_time: { name: 'Free Time', color: '#D6A14A' },
+  normal: { name: 'Balanced', color: '#6BA882' },
+  focus: { name: 'Focus', color: '#E26D43' },
 };
+
+const CATEGORY_COLOR_MAP: Record<string, string> = {
+  productive: '#6BA882',
+  neutral: '#D6A14A',
+  distracting: '#D96852',
+};
+
+function resolveModeColor(modeId: string, fallbackColor?: string): string {
+  const mapped = STATE_PALETTE[modeId];
+  if (mapped) return mapped.color;
+  if (
+    fallbackColor &&
+    fallbackColor !== '#1ED760' &&
+    fallbackColor !== '#6366F1' &&
+    fallbackColor !== '#F59E0B'
+  ) {
+    return fallbackColor;
+  }
+  return '#6BA882';
+}
 
 export function PopupApp() {
   const [live, setLive] = useState<LiveStateResponse | null>(null);
+  const [siteTimer, setSiteTimer] = useState<{
+    data: SiteTimerState;
+    fetchedAt: number;
+  } | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const [busy, setBusy] = useState(false);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [anchorDraft, setAnchorDraft] = useState('');
   const anchorLoadedRef = useRef(false);
+  const noticeTimerRef = useRef<number | null>(null);
 
   const loadState = useCallback(async () => {
     try {
@@ -50,6 +81,23 @@ export function PopupApp() {
         if (!anchorLoadedRef.current) {
           setAnchorDraft(res.settings.focusAnchor ?? '');
           anchorLoadedRef.current = true;
+        }
+        if (res.state.domain) {
+          try {
+            const timer = await sendToBackground({
+              type: 'GET_SITE_TIMER',
+              domain: res.state.domain,
+            });
+            if (timer) {
+              setSiteTimer({ data: timer, fetchedAt: Date.now() });
+            } else {
+              setSiteTimer(null);
+            }
+          } catch {
+            // Leave previous timer readout intact if SW is busy.
+          }
+        } else {
+          setSiteTimer(null);
         }
       }
     } catch {
@@ -67,12 +115,21 @@ export function PopupApp() {
     return () => {
       chrome.storage.onChanged.removeListener(onStorageChange);
       window.clearInterval(tick);
+      if (noticeTimerRef.current !== null) {
+        window.clearTimeout(noticeTimerRef.current);
+      }
     };
   }, [loadState]);
 
   const showNotice = (msg: string) => {
+    if (noticeTimerRef.current !== null) {
+      window.clearTimeout(noticeTimerRef.current);
+    }
     setStatusNotice(msg);
-    window.setTimeout(() => setStatusNotice(null), 2400);
+    noticeTimerRef.current = window.setTimeout(() => {
+      setStatusNotice(null);
+      noticeTimerRef.current = null;
+    }, 2400);
   };
 
   const handleSaveAnchor = async () => {
@@ -83,7 +140,7 @@ export function PopupApp() {
         anchor: anchorDraft,
       });
       await loadState();
-      showNotice(anchorDraft.trim() ? 'Focus anchor saved' : 'Focus anchor cleared');
+      showNotice(anchorDraft.trim() ? 'Focus note saved' : 'Focus note cleared');
     } finally {
       setBusy(false);
     }
@@ -97,7 +154,7 @@ export function PopupApp() {
       await loadState();
       const label =
         live?.modes.find((m) => m.id === modeId)?.name ??
-        STATE_FALLBACKS[modeId]?.name ??
+        STATE_PALETTE[modeId]?.name ??
         modeId;
       showNotice(`Switched to ${label}`);
     } finally {
@@ -141,7 +198,23 @@ export function PopupApp() {
         prefs: { hidden: !currentlyHidden },
       });
       await loadState();
-      showNotice(currentlyHidden ? 'On-page timer shown' : 'On-page timer hidden');
+      showNotice(
+        currentlyHidden ? 'On-page timer shown' : 'On-page timer hidden'
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handlePause = async (durationMs: number) => {
+    setBusy(true);
+    try {
+      await sendToBackground({ type: 'PAUSE_MONITORING', durationMs });
+      await loadState();
+      const mins = Math.round(durationMs / 60000);
+      showNotice(
+        mins >= 60 ? `Paused for ${mins / 60}h` : `Paused for ${mins}m`
+      );
     } finally {
       setBusy(false);
     }
@@ -152,7 +225,7 @@ export function PopupApp() {
     try {
       await sendToBackground({ type: 'RESUME_MONITORING' });
       await loadState();
-      showNotice('Monitoring resumed');
+      showNotice('Tracking resumed');
     } finally {
       setBusy(false);
     }
@@ -169,7 +242,7 @@ export function PopupApp() {
         reason: 'Intentional session from popup',
       });
       await loadState();
-      showNotice('30m intentional exception added');
+      showNotice('30m exception added');
     } finally {
       setBusy(false);
     }
@@ -197,27 +270,28 @@ export function PopupApp() {
       await repo.saveRules([...cfg.rules, newRule]);
       await sendToBackground({ type: 'RULES_UPDATED' });
       await loadState();
-      showNotice(`Added ${domain}`);
+      showNotice(`Rule added for ${domain}`);
     } finally {
       setBusy(false);
     }
   };
 
   const handleQuickInterval = async (intervalSec: number) => {
-    if (!live?.activeRule) return;
+    const activeRule = live?.activeRule;
+    if (!activeRule) return;
     setBusy(true);
     try {
       const repo = new ChromeStorageRepository();
       const cfg = await repo.getConfig();
       const updated = cfg.rules.map((r) =>
-        r.id === live.activeRule!.id
+        r.id === activeRule.id
           ? { ...r, intervalSec, updatedAt: Date.now() }
           : r
       );
       await repo.saveRules(updated);
       await sendToBackground({ type: 'RULES_UPDATED' });
       await loadState();
-      showNotice(`Updated limit to ${Math.round(intervalSec / 60)}m`);
+      showNotice(`Check-in set to ${Math.round(intervalSec / 60)}m`);
     } finally {
       setBusy(false);
     }
@@ -231,7 +305,8 @@ export function PopupApp() {
   const activeMode = live?.activeMode;
   const activeModeId = activeMode?.id ?? 'normal';
   const isFreeTime = activeModeId === 'free_time';
-  const modeColor = activeMode?.color ?? STATE_FALLBACKS[activeModeId]?.color ?? '#1ED760';
+  const isFocusMode = activeModeId === 'focus';
+  const modeColor = resolveModeColor(activeModeId, activeMode?.color);
   const hudHidden = Boolean(live?.hudPrefs?.hidden);
   const sprintEndsAt = live?.settings.focusSprintEndsAt ?? null;
   const isSprintActive = sprintEndsAt !== null && sprintEndsAt > now;
@@ -240,21 +315,28 @@ export function PopupApp() {
     state.pauseUntil !== null &&
     state.pauseUntil > now;
 
-  // Compute ordered 3-state options for segmented control
+  // Header status badge
+  const statusPill = isPaused
+    ? { label: 'Paused', color: '#D6A14A' }
+    : isSprintActive
+      ? { label: 'Sprint', color: '#E26D43' }
+      : { label: 'Active', color: '#6BA882' };
+
+  // Ordered 3-state hardware rocker options
   const stateOptions = STATE_ORDER.map((id) => {
     const mode = live?.modes.find((m) => m.id === id);
-    const fallback = STATE_FALLBACKS[id] ?? {
+    const fallback = STATE_PALETTE[id] ?? {
       name: id,
-      color: '#1ED760',
+      color: '#6BA882',
     };
     return {
       id,
       name: mode?.name ?? fallback.name,
-      color: mode?.color ?? fallback.color,
+      color: resolveModeColor(id, mode?.color ?? fallback.color),
     };
   });
 
-  // Compute live elapsed timer purely client-side without polling SW.
+  // Live check-in timer delta
   const liveDeltaMs =
     state?.status === 'tracking' && state.lastCheckpointAt !== null
       ? Math.max(0, Math.min(3_600_000, now - state.lastCheckpointAt))
@@ -272,16 +354,35 @@ export function PopupApp() {
       ? Math.min(100, Math.max(0, (elapsedMs / intervalMs) * 100))
       : 0;
 
+  // Live Today & 7-day site totals
+  const matchingSiteTimer =
+    siteTimer && state?.domain && siteTimer.data.domain === state.domain
+      ? siteTimer
+      : null;
+  const siteTimerTickMs =
+    matchingSiteTimer && state?.status === 'tracking'
+      ? Math.max(0, Math.min(3_600_000, now - matchingSiteTimer.fetchedAt))
+      : 0;
+  const siteTodayMs = matchingSiteTimer
+    ? matchingSiteTimer.data.todayMs + siteTimerTickMs
+    : elapsedMs;
+  const siteWeekMs = matchingSiteTimer
+    ? matchingSiteTimer.data.weekMs + siteTimerTickMs
+    : null;
+
   const activeCategory = live?.categories.find(
     (c) => c.id === state?.categoryId
   );
+  const categoryDotColor = activeCategory
+    ? CATEGORY_COLOR_MAP[activeCategory.polarity] ?? '#A9A297'
+    : '#716B62';
 
   const stats = live?.todayStats;
-  const totalTodayActive = (stats?.totalActiveMs ?? 0) + 0;
+  const totalTodayActive = stats?.totalActiveMs ?? 0;
   const totalInterrupts = stats?.interruptionsTotal ?? 0;
   const exitsTotal = (stats?.exitsCount ?? 0) + (stats?.breaksCount ?? 0);
 
-  // Live Cross-Site Global Distraction Pool readout
+  // Cross-site distraction pool readout
   const poolEnabled = live?.settings.globalDistractionPoolEnabled !== false;
   const poolLimitMs =
     Math.max(60, live?.settings.globalDistractionLimitSec ?? 900) * 1000;
@@ -301,48 +402,63 @@ export function PopupApp() {
       : 0;
 
   return (
-    <div className="w-[380px] min-h-[520px] bg-[#121212] text-white flex flex-col relative overflow-hidden">
-      {/* Subtle mode-tinted ambient top gradient */}
-      <div
-        className="pointer-events-none absolute -top-24 -left-12 w-[460px] h-[220px] opacity-20 blur-3xl"
-        style={{
-          background: `radial-gradient(ellipse at center, ${modeColor}, transparent 70%)`,
-        }}
-      />
-
+    <div className="w-[380px] min-h-[480px] bg-[#141311] text-[#F3EFE8] flex flex-col">
       {/* Header */}
-      <header className="relative z-20 px-4 pt-4 pb-3 border-b border-white/[0.06] space-y-3">
+      <header className="px-4 pt-3.5 pb-3 border-b border-[rgba(244,238,228,0.08)] space-y-3">
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5">
-            <OffsetLogo size={26} accentColor={modeColor} />
-            <span className="font-bold tracking-tight text-[15px]">Offset</span>
+          <div className="flex items-center gap-2.5 min-w-0">
+            <OffsetLogo size={24} accentColor={modeColor} />
+            <span className="font-semibold tracking-[-0.015em] text-[15px] text-[#F3EFE8]">
+              Offset
+            </span>
+            <span className="inline-flex items-center gap-1.5 rounded-[6px] bg-[#1C1A18] border border-[rgba(244,238,228,0.08)] px-2 py-0.5 text-[10px] font-medium tracking-[0.02em] text-[#A9A297]">
+              <span
+                className="w-1.5 h-1.5 rounded-full shrink-0"
+                style={{ backgroundColor: statusPill.color }}
+              />
+              <span>{statusPill.label}</span>
+            </span>
           </div>
 
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => void handleToggleHud()}
-            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
-              hudHidden
-                ? 'bg-[#242424] text-[#b3b3b3] border-white/[0.08] hover:text-white hover:bg-[#2a2a2a]'
-                : 'bg-white/[0.08] text-white border-white/[0.12] hover:bg-white/[0.14]'
-            }`}
-            aria-label={hudHidden ? 'Show on-page timer' : 'Hide on-page timer'}
-          >
-            {hudHidden ? (
-              <EyeOff className="w-3.5 h-3.5" />
-            ) : (
-              <Eye className="w-3.5 h-3.5 text-[#1ED760]" />
-            )}
-            <span>{hudHidden ? 'Show Timer' : 'Hide Timer'}</span>
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleToggleHud()}
+              className={`w-7 h-7 inline-flex items-center justify-center rounded-[8px] border transition cursor-pointer ${
+                hudHidden
+                  ? 'bg-[#1C1A18] text-[#716B62] border-[rgba(244,238,228,0.08)] hover:text-[#F3EFE8] hover:border-[rgba(244,238,228,0.16)]'
+                  : 'bg-[#25221F] text-[#F3EFE8] border-[rgba(244,238,228,0.12)] hover:bg-[#2E2A26]'
+              }`}
+              title={hudHidden ? 'Show on-page timer' : 'Hide on-page timer'}
+              aria-label={
+                hudHidden ? 'Show on-page timer' : 'Hide on-page timer'
+              }
+            >
+              {hudHidden ? (
+                <EyeOff className="w-3.5 h-3.5" />
+              ) : (
+                <Eye className="w-3.5 h-3.5 text-[#6BA882]" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={openDashboard}
+              className="w-7 h-7 inline-flex items-center justify-center rounded-[8px] bg-[#1C1A18] hover:bg-[#25221F] border border-[rgba(244,238,228,0.08)] hover:border-[rgba(244,238,228,0.16)] text-[#A9A297] hover:text-[#F3EFE8] transition cursor-pointer"
+              title="Open dashboard"
+              aria-label="Open dashboard"
+            >
+              <Settings className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
 
-        {/* 3-State Segmented Control */}
+        {/* 3-State Hardware Rocker Switch */}
         <div
           role="radiogroup"
-          aria-label="Protection state"
-          className="grid grid-cols-3 gap-1 rounded-full bg-[#1C1C1C] border border-white/[0.08] p-1"
+          aria-label="Protection mode"
+          className="grid grid-cols-3 gap-[3px] rounded-[8px] bg-[#0E0D0C] border border-[rgba(244,238,228,0.08)] p-[3px]"
         >
           {stateOptions.map((opt) => {
             const selected = opt.id === activeModeId;
@@ -354,253 +470,57 @@ export function PopupApp() {
                 aria-checked={selected}
                 disabled={busy}
                 onClick={() => void handleModeChange(opt.id)}
-                className={`flex items-center justify-center gap-1.5 rounded-full py-1.5 text-[11px] font-bold transition cursor-pointer ${
+                className={`flex items-center justify-center gap-1.5 rounded-[6px] py-1.5 text-[11px] font-medium transition cursor-pointer ${
                   selected
-                    ? 'bg-white text-black shadow-sm'
-                    : 'text-[#b3b3b3] hover:text-white hover:bg-white/[0.05]'
+                    ? 'bg-[#25221F] text-[#F3EFE8] border border-[rgba(244,238,228,0.12)] bezel-card'
+                    : 'text-[#716B62] border border-transparent hover:text-[#A9A297] hover:bg-[#1C1A18]/60'
                 }`}
               >
                 <span
-                  className="w-2 h-2 rounded-full shrink-0"
-                  style={{ backgroundColor: opt.color }}
+                  className="w-1.5 h-1.5 rounded-full shrink-0 transition-opacity"
+                  style={{
+                    backgroundColor: opt.color,
+                    opacity: selected ? 1 : 0.45,
+                  }}
                 />
                 <span>{opt.name}</span>
               </button>
             );
           })}
         </div>
-      </header>
 
-      {/* Main Content */}
-      <main className="relative z-10 flex-1 px-4 py-3.5 flex flex-col gap-3">
-        {statusNotice && (
-          <div className="rounded-lg bg-[#1ED760]/15 border border-[#1ED760]/30 px-3 py-1.5 text-xs font-medium text-[#1ED760] text-center">
-            {statusNotice}
-          </div>
-        )}
-
-        {/* Active Website Hero Card */}
-        <section className="rounded-2xl bg-[#1E1E1E] border border-white/[0.07] p-4 shadow-lg">
-          {isPaused ? (
-            <div className="py-5 text-center">
-              <div className="w-10 h-10 rounded-full bg-white/[0.06] flex items-center justify-center mx-auto mb-3">
-                <Clock className="w-4 h-4 text-[#b3b3b3]" />
-              </div>
-              <p className="text-sm font-semibold text-white mb-1">
-                Monitoring Paused
-              </p>
-              <p className="text-xs text-[#b3b3b3] mb-4 tabular-nums">
-                Resumes in{' '}
-                {formatCountdown(Math.max(0, (state?.pauseUntil ?? now) - now))}
-              </p>
-              <button
-                type="button"
-                onClick={() => void handleResume()}
-                className="rounded-full bg-[#1ED760] hover:bg-[#1FDF64] text-black text-xs font-bold px-5 py-2 transition cursor-pointer"
-              >
-                Resume Now
-              </button>
-            </div>
-          ) : state?.status === 'tracking' && state.domain ? (
-            <>
-              <div className="flex items-start justify-between gap-2 mb-3">
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <h1 className="text-[17px] font-bold tracking-tight truncate">
-                      {state.domain}
-                    </h1>
-                    {state.matchedPattern && (
-                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white/[0.08] text-[#b3b3b3] shrink-0">
-                        {state.matchedPattern}
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-1.5 mt-1">
-                    <span
-                      className="w-1.5 h-1.5 rounded-full"
-                      style={{
-                        backgroundColor: activeCategory?.color ?? '#a1a1aa',
-                      }}
-                    />
-                    <span className="text-[11px] font-medium text-[#b3b3b3]">
-                      {activeCategory?.name ?? 'General'}
-                    </span>
-                  </div>
-                </div>
-
-                <span className="text-[10px] uppercase tracking-wider font-semibold text-[#727272] shrink-0 pt-1">
-                  Active
-                </span>
-              </div>
-
-              <div className="flex items-baseline justify-between mb-2">
-                <span className="text-[36px] leading-none font-extrabold tracking-tight tabular-nums">
-                  {formatDuration(elapsedMs)}
-                </span>
-                {intervalMs && (
-                  <span className="text-xs text-[#b3b3b3] tabular-nums">
-                    of {formatHumanDuration(intervalMs)}
+        {/* Compact Focus Sprint Controls (shown when Focus is selected or a sprint is running) */}
+        {isSprintActive && sprintEndsAt !== null ? (
+          <div className="rounded-[8px] bg-[#1C1A18] border border-[rgba(226,109,67,0.28)] px-3 py-2 bezel-card flex items-center justify-between gap-2.5">
+            <div className="min-w-0 flex items-center gap-2">
+              <Timer className="w-3.5 h-3.5 text-[#E26D43] shrink-0" />
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <span className="font-clock text-[13px] font-medium text-[#F3EFE8]">
+                    {formatCountdown(Math.max(0, sprintEndsAt - now))}
                   </span>
-                )}
-              </div>
-
-              {/* Progress Bar */}
-              {intervalMs ? (
-                <div className="mb-3">
-                  <div className="h-1.5 w-full rounded-full bg-white/[0.08] overflow-hidden">
-                    <div
-                      className="h-full rounded-full transition-all duration-500"
-                      style={{
-                        width: `${progressPct}%`,
-                        backgroundColor:
-                          progressPct >= 85 ? '#F59E0B' : modeColor,
-                      }}
-                    />
-                  </div>
-                  <div className="flex items-center justify-between mt-1.5 text-[11px] text-[#b3b3b3]">
-                    <span className="flex items-center gap-1 tabular-nums">
-                      <Clock className="w-3 h-3" />
-                      {state.activeInterruptionId
-                        ? 'Check-in open on tab'
-                        : remainingMs !== null
-                          ? `Next check-in in ${formatCountdown(remainingMs)}`
-                          : 'Active'}
-                    </span>
-                    {state.snoozeCount > 0 && (
-                      <span className="text-[#F59E0B] font-medium tabular-nums">
-                        Snooze {state.snoozeCount}
-                      </span>
-                    )}
-                  </div>
-                </div>
-              ) : live?.activeException ? (
-                <div className="mb-3 rounded-lg bg-[#1ED760]/10 border border-[#1ED760]/25 px-3 py-2 flex items-center gap-2 text-xs text-[#1ED760]">
-                  <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                  <span className="tabular-nums">
-                    Intentional session ·{' '}
-                    {formatCountdown(
-                      Math.max(0, live.activeException.expiresAt - now)
-                    )}{' '}
-                    left
+                  <span className="text-[10px] uppercase tracking-[0.06em] text-[#E26D43]">
+                    Sprint
                   </span>
                 </div>
-              ) : (
-                <p className="text-xs text-[#727272] mb-3">
-                  No check-in timer set for this website.
+                <p className="text-[11px] text-[#A9A297] truncate">
+                  {live?.settings.focusAnchor?.trim() || 'Focused session'}
                 </p>
-              )}
-
-              {/* Contextual Quick Controls */}
-              {live?.activeRule ? (
-                <div className="space-y-2 pt-2 border-t border-white/[0.06]">
-                  <div className="flex items-center justify-between gap-1.5">
-                    {QUICK_INTERVALS.map((sec) => {
-                      const active = live.activeRule?.intervalSec === sec;
-                      return (
-                        <button
-                          key={sec}
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void handleQuickInterval(sec)}
-                          className={`flex-1 py-1.5 rounded-full text-[11px] font-semibold transition cursor-pointer tabular-nums ${
-                            active
-                              ? 'bg-white text-black'
-                              : 'bg-[#2A2A2A] text-[#b3b3b3] hover:text-white hover:bg-[#333333]'
-                          }`}
-                        >
-                          {sec / 60}m
-                        </button>
-                      );
-                    })}
-                  </div>
-                  {!live.activeException && (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void handleIntentionalSession()}
-                      className="w-full py-2 rounded-full bg-[#242424] hover:bg-[#2a2a2a] border border-white/[0.08] text-xs font-semibold text-white transition cursor-pointer"
-                    >
-                      Intentional Session (+30 min)
-                    </button>
-                  )}
-                </div>
-              ) : (
-                <div className="pt-2 border-t border-white/[0.06]">
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void handleQuickAddRule(state.domain!)}
-                    className="w-full flex items-center justify-center gap-1.5 py-2 rounded-full bg-[#1ED760] hover:bg-[#1FDF64] text-black text-xs font-bold transition cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    Add Check-in Rule for {state.domain}
-                  </button>
-                </div>
-              )}
-            </>
-          ) : (
-            <div className="py-5 text-center">
-              <div className="w-10 h-10 rounded-full bg-[#242424] flex items-center justify-center mx-auto mb-3">
-                <ShieldCheck className="w-5 h-5 text-[#1ED760]" />
-              </div>
-              <p className="text-sm font-semibold text-white mb-1">
-                Ready when you browse
-              </p>
-              <p className="text-xs text-[#b3b3b3]">
-                Switch to any website to monitor active time and restore focus.
-              </p>
-            </div>
-          )}
-        </section>
-
-        {/* Timed Focus Sprint Launcher */}
-        <section className="rounded-xl bg-[#181818] border border-white/[0.06] p-3">
-          {isSprintActive && sprintEndsAt !== null ? (
-            <div className="space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-[#818CF8]">
-                  <Timer className="w-3 h-3" />
-                  <span>Focus Sprint</span>
-                </div>
-                <span className="text-sm font-extrabold tabular-nums text-white">
-                  {formatCountdown(Math.max(0, sprintEndsAt - now))}
-                </span>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-white truncate">
-                  {live?.settings.focusAnchor?.trim() || 'Focused work session'}
-                </span>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleEndSprint()}
-                  className="inline-flex items-center gap-1 shrink-0 rounded-full bg-[#2A2A2A] hover:bg-[#EF4444]/20 hover:text-[#FCA5A5] border border-white/[0.08] px-2.5 py-1 text-[11px] font-bold text-[#d4d4d4] transition cursor-pointer"
-                >
-                  <Square className="w-2.5 h-2.5 fill-current" />
-                  <span>End Sprint</span>
-                </button>
               </div>
             </div>
-          ) : (
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <label
-                  htmlFor="offset-focus-anchor"
-                  className="text-[10px] font-bold uppercase tracking-wider text-[#727272]"
-                >
-                  Start a Focus Sprint
-                </label>
-                {anchorDraft !== (live?.settings.focusAnchor ?? '') && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void handleSaveAnchor()}
-                    className="text-[10px] font-bold text-[#1ED760] hover:underline cursor-pointer"
-                  >
-                    Save
-                  </button>
-                )}
-              </div>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleEndSprint()}
+              className="inline-flex items-center gap-1 shrink-0 rounded-[8px] bg-[#25221F] hover:bg-[#C95248]/20 hover:text-[#F3EFE8] hover:border-[rgba(201,82,72,0.4)] border border-[rgba(244,238,228,0.1)] px-2.5 py-1.5 text-[11px] font-medium text-[#A9A297] transition cursor-pointer"
+            >
+              <Square className="w-2.5 h-2.5 fill-current" />
+              <span>End</span>
+            </button>
+          </div>
+        ) : isFocusMode ? (
+          <div className="rounded-[8px] bg-[#1C1A18] border border-[rgba(244,238,228,0.08)] p-2.5 bezel-card space-y-2">
+            <div className="flex items-center gap-2">
               <input
                 id="offset-focus-anchor"
                 type="text"
@@ -615,114 +535,331 @@ export function PopupApp() {
                     void handleSaveAnchor();
                   }
                 }}
-                placeholder="What are you working on right now?"
-                className="w-full rounded-lg bg-[#242424] border border-white/[0.08] px-2.5 py-1.5 text-xs text-white placeholder-[#727272] focus:border-[#6366F1] focus:outline-none"
+                placeholder="What are you working on?"
+                aria-label="Focus task note"
+                className="flex-1 min-w-0 rounded-[6px] bg-[#0E0D0C] border border-[rgba(244,238,228,0.08)] px-2.5 py-1.5 text-[12px] text-[#F3EFE8] placeholder-[#716B62] focus:border-[rgba(226,109,67,0.6)] focus:outline-none"
               />
-              <div className="grid grid-cols-3 gap-1.5">
+              {anchorDraft !== (live?.settings.focusAnchor ?? '') && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleSaveAnchor()}
+                  className="rounded-[6px] bg-[#25221F] hover:bg-[#2E2A26] border border-[rgba(244,238,228,0.1)] px-2.5 py-1.5 text-[11px] font-medium text-[#F3EFE8] cursor-pointer shrink-0"
+                >
+                  Save
+                </button>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5">
+              <span className="text-[10px] font-medium uppercase tracking-[0.06em] text-[#716B62] pr-1 shrink-0">
+                Sprint
+              </span>
+              <div className="flex-1 grid grid-cols-4 gap-1">
                 {SPRINT_PRESETS.map((preset) => (
                   <button
                     key={preset.label}
                     type="button"
                     disabled={busy}
                     onClick={() => void handleStartSprint(preset.durationMs)}
-                    className="inline-flex items-center justify-center gap-1 rounded-full bg-[#6366F1]/15 hover:bg-[#6366F1] text-[#C7D2FE] hover:text-white border border-[#6366F1]/30 py-1.5 text-[11px] font-bold tabular-nums transition cursor-pointer"
+                    className="rounded-[6px] bg-[#25221F] hover:bg-[#E26D43] text-[#F3EFE8] hover:text-[#141311] border border-[rgba(244,238,228,0.08)] hover:border-[#E26D43] py-1 text-[11px] font-medium font-clock transition cursor-pointer"
                   >
-                    <Timer className="w-3 h-3" />
-                    <span>{preset.label}</span>
+                    {preset.label}
                   </button>
                 ))}
               </div>
+            </div>
+          </div>
+        ) : null}
+      </header>
+
+      {/* Main Content */}
+      <main className="flex-1 px-4 py-3.5 flex flex-col gap-3">
+        {statusNotice && (
+          <div className="rounded-[8px] bg-[#25221F] border border-[rgba(244,238,228,0.12)] px-3 py-1.5 text-[11px] font-medium text-[#F3EFE8] text-center bezel-card">
+            {statusNotice}
+          </div>
+        )}
+
+        {/* Dominant Current-Site Instrument Card */}
+        <section className="rounded-[10px] bg-[#1C1A18] border border-[rgba(244,238,228,0.08)] p-4 bezel-card">
+          {isPaused ? (
+            <div className="py-5 text-center">
+              <div className="w-9 h-9 rounded-[8px] bg-[#25221F] border border-[rgba(244,238,228,0.08)] flex items-center justify-center mx-auto mb-3">
+                <Pause className="w-4 h-4 text-[#D6A14A]" />
+              </div>
+              <h1 className="font-editorial text-[20px] font-normal text-[#F3EFE8] leading-tight mb-1">
+                Paused for now
+              </h1>
+              <p className="text-[12px] text-[#A9A297] mb-4 font-clock">
+                Resumes in{' '}
+                {formatCountdown(Math.max(0, (state?.pauseUntil ?? now) - now))}
+              </p>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleResume()}
+                className="rounded-[8px] bg-[#F3EFE8] hover:bg-[#E6E0D5] text-[#141311] text-[12px] font-semibold px-4 py-2 transition cursor-pointer"
+              >
+                Resume monitoring
+              </button>
+            </div>
+          ) : state?.status === 'tracking' && state.domain ? (
+            <>
+              <div className="flex items-start justify-between gap-2 mb-3.5">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <h1 className="text-[15px] font-semibold tracking-[-0.01em] text-[#F3EFE8] truncate">
+                      {state.domain}
+                    </h1>
+                    {state.matchedPattern && (
+                      <span className="text-[10px] font-clock px-1.5 py-0.5 rounded-[6px] bg-[#0E0D0C] border border-[rgba(244,238,228,0.08)] text-[#A9A297] shrink-0">
+                        {state.matchedPattern}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1.5 mt-1">
+                    <span
+                      className="w-1.5 h-1.5 rounded-full shrink-0"
+                      style={{ backgroundColor: categoryDotColor }}
+                    />
+                    <span className="text-[11px] text-[#A9A297]">
+                      {activeCategory?.name ?? 'General'}
+                    </span>
+                  </div>
+                </div>
+
+                <span className="text-[10px] font-medium uppercase tracking-[0.06em] text-[#716B62] shrink-0 pt-0.5">
+                  Today
+                </span>
+              </div>
+
+              {/* Instrument Monospace Time Readout */}
+              <div className="flex items-baseline justify-between gap-2 mb-3">
+                <span className="font-clock text-[38px] leading-none font-medium tracking-[-0.03em] text-[#F3EFE8]">
+                  {formatDuration(siteTodayMs)}
+                </span>
+                <div className="flex flex-col items-end gap-0.5 text-right">
+                  {siteWeekMs !== null && (
+                    <span className="font-clock text-[11px] text-[#A9A297]">
+                      7d {formatHumanDuration(siteWeekMs)}
+                    </span>
+                  )}
+                  {intervalMs && (
+                    <span className="font-clock text-[11px] text-[#716B62]">
+                      limit {formatHumanDuration(intervalMs)}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {/* Check-in Hairline Progress Bar */}
+              {intervalMs ? (
+                <div className="mb-3.5">
+                  <div className="h-[3px] w-full rounded-[2px] bg-[#0E0D0C] overflow-hidden">
+                    <div
+                      className="h-full transition-all duration-500"
+                      style={{
+                        width: `${progressPct}%`,
+                        backgroundColor:
+                          progressPct >= 85 ? '#D6A14A' : modeColor,
+                      }}
+                    />
+                  </div>
+                  <div className="flex items-center justify-between mt-2 text-[11px] text-[#A9A297]">
+                    <span className="flex items-center gap-1.5 font-clock">
+                      <Clock className="w-3 h-3 text-[#716B62]" />
+                      {state.activeInterruptionId
+                        ? 'Check-in open'
+                        : remainingMs !== null
+                          ? `Next check-in ${formatCountdown(remainingMs)}`
+                          : 'Tracking'}
+                    </span>
+                    {state.snoozeCount > 0 && (
+                      <span className="text-[#D6A14A] font-clock text-[10px]">
+                        Snooze {state.snoozeCount}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              ) : live?.activeException ? (
+                <div className="mb-3.5 rounded-[8px] bg-[#6BA882]/[0.12] border border-[#6BA882]/[0.24] px-3 py-2 flex items-center gap-2 text-[11px] text-[#A9A297]">
+                  <ShieldCheck className="w-3.5 h-3.5 text-[#6BA882] shrink-0" />
+                  <span className="font-clock text-[#F3EFE8]">
+                    Intentional ·{' '}
+                    {formatCountdown(
+                      Math.max(0, live.activeException.expiresAt - now)
+                    )}{' '}
+                    left
+                  </span>
+                </div>
+              ) : (
+                <p className="text-[11px] text-[#716B62] mb-3.5">
+                  No check-in set for this site.
+                </p>
+              )}
+
+              {/* Contextual Quick Controls */}
+              {live?.activeRule ? (
+                <div className="space-y-2 pt-3 border-t border-[rgba(244,238,228,0.06)]">
+                  <div className="grid grid-cols-4 gap-1 rounded-[8px] bg-[#0E0D0C] border border-[rgba(244,238,228,0.08)] p-[3px]">
+                    {QUICK_INTERVALS.map((sec) => {
+                      const active = live.activeRule?.intervalSec === sec;
+                      return (
+                        <button
+                          key={sec}
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleQuickInterval(sec)}
+                          className={`py-1.5 rounded-[6px] text-[11px] font-medium font-clock transition cursor-pointer ${
+                            active
+                              ? 'bg-[#F3EFE8] text-[#141311]'
+                              : 'text-[#716B62] hover:text-[#F3EFE8] hover:bg-[#1C1A18]'
+                          }`}
+                        >
+                          {sec / 60}m
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {!live.activeException && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleIntentionalSession()}
+                      className="w-full py-2 rounded-[8px] bg-[#25221F] hover:bg-[#2E2A26] border border-[rgba(244,238,228,0.08)] hover:border-[rgba(244,238,228,0.16)] text-[12px] font-medium text-[#F3EFE8] transition cursor-pointer"
+                    >
+                      Intentional session (+30m)
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div className="pt-3 border-t border-[rgba(244,238,228,0.06)]">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleQuickAddRule(state.domain!)}
+                    className="w-full flex items-center justify-center gap-1.5 py-2 rounded-[8px] bg-[#F3EFE8] hover:bg-[#E6E0D5] text-[#141311] text-[12px] font-semibold transition cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span className="truncate">Add rule for {state.domain}</span>
+                  </button>
+                </div>
+              )}
+            </>
+          ) : (
+            <div className="py-5 text-center">
+              <div className="w-9 h-9 rounded-[8px] bg-[#25221F] border border-[rgba(244,238,228,0.08)] flex items-center justify-center mx-auto mb-3">
+                <ShieldCheck className="w-4 h-4 text-[#6BA882]" />
+              </div>
+              <h1 className="font-editorial text-[20px] font-normal text-[#F3EFE8] leading-tight mb-1">
+                Ready when you browse
+              </h1>
+              <p className="text-[12px] text-[#A9A297] max-w-[240px] mx-auto">
+                Open any website to see live time and set a calm check-in limit.
+              </p>
             </div>
           )}
         </section>
 
         {/* Cross-Site Global Distraction Pool */}
         {poolEnabled && (
-          <section className="rounded-xl bg-[#181818] border border-white/[0.06] px-3 py-2.5">
-            <div className="flex items-center justify-between text-[11px] mb-1.5">
-              <span className="font-semibold text-[#b3b3b3]">
-                Global Distraction Pool
+          <section className="rounded-[10px] bg-[#1C1A18] border border-[rgba(244,238,228,0.08)] px-3.5 py-2.5 bezel-card">
+            <div className="flex items-center justify-between text-[11px] mb-2">
+              <span className="font-medium text-[#A9A297]">
+                Distraction pool
               </span>
               {isFreeTime ? (
-                <span className="text-[10px] font-semibold text-[#F59E0B]">
+                <span className="text-[10px] font-medium text-[#D6A14A]">
                   Paused in Free Time
                 </span>
               ) : (
-                <span className="tabular-nums font-bold text-white">
+                <span className="font-clock text-[#F3EFE8]">
                   {formatHumanDuration(poolCycleUsedMs)}{' '}
-                  <span className="text-[#727272] font-normal">
+                  <span className="text-[#716B62]">
                     / {formatHumanDuration(poolLimitMs)}
                   </span>
                 </span>
               )}
             </div>
-            <div className="h-1.5 w-full rounded-full bg-white/[0.07] overflow-hidden">
+            <div className="h-[3px] w-full rounded-[2px] bg-[#0E0D0C] overflow-hidden">
               <div
-                className="h-full rounded-full transition-all duration-500"
+                className="h-full transition-all duration-500"
                 style={{
                   width: `${isFreeTime ? 0 : poolPct}%`,
                   backgroundColor:
                     poolPct >= 85
-                      ? '#EF4444'
+                      ? '#C95248'
                       : poolPct >= 60
-                        ? '#F59E0B'
-                        : '#1ED760',
+                        ? '#D6A14A'
+                        : '#6BA882',
                 }}
               />
             </div>
           </section>
         )}
 
-        {/* Today's Reality Summary */}
-        <section className="space-y-2">
-          <div className="flex items-center justify-between px-0.5 text-[11px] text-[#b3b3b3] tabular-nums">
-            <span className="font-semibold text-[#727272] uppercase tracking-wider text-[10px]">
-              Today&apos;s Reality
-            </span>
-            <span>
-              Active: <strong className="text-white">{formatHumanDuration(totalTodayActive)}</strong>
-              {' · '}Drift: <strong className="text-[#FB7185]">{formatHumanDuration(stats?.distractingMs ?? 0)}</strong>
-              {' · '}Exits: <strong className="text-[#1ED760]">{exitsTotal}</strong>
-            </span>
+        {/* Today's Reality 3-Tile Readout */}
+        <section className="grid grid-cols-3 gap-2">
+          <div className="rounded-[10px] bg-[#1C1A18] border border-[rgba(244,238,228,0.08)] px-3 py-2.5 bezel-card">
+            <div className="text-[10px] font-medium uppercase tracking-[0.06em] text-[#716B62] mb-1">
+              Active
+            </div>
+            <div className="font-clock text-[13px] font-medium text-[#F3EFE8]">
+              {formatHumanDuration(totalTodayActive)}
+            </div>
           </div>
-          <div className="grid grid-cols-3 gap-2">
-            <div className="rounded-xl bg-[#181818] border border-white/[0.06] p-3">
-              <div className="text-[10px] font-semibold uppercase tracking-wider text-[#727272] mb-1">
-                Active
-              </div>
-              <div className="text-sm font-bold tabular-nums text-white">
-                {formatHumanDuration(totalTodayActive)}
-              </div>
+          <div className="rounded-[10px] bg-[#1C1A18] border border-[rgba(244,238,228,0.08)] px-3 py-2.5 bezel-card">
+            <div className="text-[10px] font-medium uppercase tracking-[0.06em] text-[#716B62] mb-1">
+              Drift
             </div>
-            <div className="rounded-xl bg-[#181818] border border-white/[0.06] p-3">
-              <div className="text-[10px] font-semibold uppercase tracking-wider text-[#727272] mb-1">
-                Drift
-              </div>
-              <div className="text-sm font-bold tabular-nums text-[#FB7185]">
-                {formatHumanDuration(stats?.distractingMs ?? 0)}
-              </div>
+            <div className="font-clock text-[13px] font-medium text-[#D96852]">
+              {formatHumanDuration(stats?.distractingMs ?? 0)}
             </div>
-            <div className="rounded-xl bg-[#181818] border border-white/[0.06] p-3">
-              <div className="text-[10px] font-semibold uppercase tracking-wider text-[#727272] mb-1">
-                Exits
-              </div>
-              <div className="text-sm font-bold tabular-nums text-[#1ED760]">
-                {exitsTotal} / {totalInterrupts}
-              </div>
+          </div>
+          <div className="rounded-[10px] bg-[#1C1A18] border border-[rgba(244,238,228,0.08)] px-3 py-2.5 bezel-card">
+            <div className="text-[10px] font-medium uppercase tracking-[0.06em] text-[#716B62] mb-1">
+              Exits
+            </div>
+            <div className="font-clock text-[13px] font-medium text-[#6BA882]">
+              {exitsTotal}
+              <span className="text-[#716B62]"> / {totalInterrupts}</span>
             </div>
           </div>
         </section>
       </main>
 
-      {/* Footer CTA */}
-      <footer className="relative z-10 px-4 pb-4 pt-1">
+      {/* Footer Actions */}
+      <footer className="px-4 pb-3.5 pt-1 flex items-center gap-2">
+        {!isPaused && (
+          <div className="flex items-center gap-1 rounded-[8px] bg-[#0E0D0C] border border-[rgba(244,238,228,0.08)] p-[2px] shrink-0">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handlePause(15 * 60 * 1000)}
+              className="rounded-[6px] px-2 py-1.5 text-[11px] font-medium text-[#A9A297] hover:text-[#F3EFE8] hover:bg-[#25221F] transition cursor-pointer font-clock"
+              title="Pause monitoring for 15 minutes"
+            >
+              Pause 15m
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handlePause(60 * 60 * 1000)}
+              className="rounded-[6px] px-2 py-1.5 text-[11px] font-medium text-[#A9A297] hover:text-[#F3EFE8] hover:bg-[#25221F] transition cursor-pointer font-clock"
+              title="Pause monitoring for 1 hour"
+            >
+              1h
+            </button>
+          </div>
+        )}
+
         <button
           type="button"
           onClick={openDashboard}
-          className="w-full flex items-center justify-center gap-2 rounded-full bg-[#242424] hover:bg-[#2a2a2a] border border-white/[0.08] py-2.5 text-xs font-bold text-white transition cursor-pointer"
+          className="flex-1 flex items-center justify-center gap-1.5 rounded-[8px] bg-[#25221F] hover:bg-[#2E2A26] border border-[rgba(244,238,228,0.1)] hover:border-[rgba(244,238,228,0.16)] py-2 text-[12px] font-medium text-[#F3EFE8] transition cursor-pointer"
         >
-          <span>Insights &amp; Rules</span>
-          <ArrowUpRight className="w-3.5 h-3.5 text-[#b3b3b3]" />
+          <span>Open dashboard</span>
+          <ArrowUpRight className="w-3.5 h-3.5 text-[#A9A297]" />
         </button>
       </footer>
     </div>

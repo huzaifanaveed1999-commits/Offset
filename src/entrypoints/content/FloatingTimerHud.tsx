@@ -31,9 +31,9 @@ function formatDigitalClock(ms: number): string {
 function getModeDotColor(modeId: string, modeName: string): string {
   const id = modeId.toLowerCase();
   const name = modeName.toLowerCase();
-  if (id === 'focus' || name.includes('focus')) return '#6366F1';
-  if (id === 'free_time' || name.includes('free')) return '#F59E0B';
-  return '#1ED760';
+  if (id === 'focus' || name.includes('focus')) return '#E26D43';
+  if (id === 'free_time' || name.includes('free')) return '#D6A14A';
+  return '#6BA882';
 }
 
 function clampPosition(
@@ -168,7 +168,7 @@ export function FloatingTimerHud({
       timerState.hudPrefs.x as number,
       timerState.hudPrefs.y as number,
       rect?.width ?? 210,
-      rect?.height ?? 36,
+      rect?.height ?? 34,
       viewport.width,
       viewport.height
     );
@@ -280,18 +280,14 @@ export function FloatingTimerHud({
         onPointerCancel={finishDrag}
       >
         <svg
-          width="10"
-          height="14"
-          viewBox="0 0 10 14"
+          width="8"
+          height="12"
+          viewBox="0 0 8 12"
           fill="currentColor"
           aria-hidden="true"
         >
-          <circle cx="3" cy="3" r="1.2" />
-          <circle cx="7" cy="3" r="1.2" />
-          <circle cx="3" cy="7" r="1.2" />
-          <circle cx="7" cy="7" r="1.2" />
-          <circle cx="3" cy="11" r="1.2" />
-          <circle cx="7" cy="11" r="1.2" />
+          <rect x="1.5" y="1" width="1.25" height="10" rx="0.6" />
+          <rect x="5.25" y="1" width="1.25" height="10" rx="0.6" />
         </svg>
       </button>
 
@@ -320,17 +316,17 @@ export function FloatingTimerHud({
         </span>
         {showWeekly && (
           <span className="offset-hud-week">
-            7d: {formatHumanDuration(totalWeekMs)}
+            7d {formatHumanDuration(totalWeekMs)}
           </span>
         )}
         <svg
           className={`offset-hud-chevron${showWeekly ? ' offset-hud-chevron--open' : ''}`}
-          width="10"
-          height="10"
+          width="9"
+          height="9"
           viewBox="0 0 12 12"
           fill="none"
           stroke="currentColor"
-          strokeWidth="1.8"
+          strokeWidth="1.75"
           strokeLinecap="round"
           strokeLinejoin="round"
           aria-hidden="true"
@@ -347,12 +343,12 @@ export function FloatingTimerHud({
         onClick={() => onUpdatePrefs({ hidden: true })}
       >
         <svg
-          width="13"
-          height="13"
+          width="12"
+          height="12"
           viewBox="0 0 24 24"
           fill="none"
           stroke="currentColor"
-          strokeWidth="2"
+          strokeWidth="1.9"
           strokeLinecap="round"
           strokeLinejoin="round"
           aria-hidden="true"

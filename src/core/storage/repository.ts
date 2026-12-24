@@ -279,13 +279,25 @@ export class ChromeStorageRepository implements StorageRepository {
             ? rawSettings.activeModeId
             : 'normal';
 
+    const defaultCategoryMap = new Map(
+      DEFAULT_CATEGORIES.map((c) => [c.id, c])
+    );
+    const rawCategories =
+      (data[STORAGE_KEYS.categories] as Category[] | undefined) ??
+      DEFAULT_CATEGORIES;
+    const categories = rawCategories.map((c) => {
+      const def = defaultCategoryMap.get(c.id);
+      if (c.isSystem && def) {
+        return { ...c, color: def.color };
+      }
+      return c;
+    });
+
     return {
       schemaVersion:
         (data[STORAGE_KEYS.schemaVersion] as number | undefined) ??
         SCHEMA_VERSION,
-      categories:
-        (data[STORAGE_KEYS.categories] as Category[] | undefined) ??
-        DEFAULT_CATEGORIES,
+      categories,
       rules,
       modes,
       modeOverrides:

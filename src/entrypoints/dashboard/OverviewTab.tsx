@@ -1,18 +1,22 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   ArrowRight,
   ArrowUpRight,
+  Check,
   ChevronDown,
   ChevronRight,
   Clock,
+  Crosshair,
   Download,
   Lightbulb,
   LogOut,
   Mic,
+  Pencil,
   RefreshCw,
   RotateCcw,
   ShieldCheck,
+  X,
 } from 'lucide-react';
 import {
   formatWeeklyDigestMarkdown,
@@ -32,19 +36,61 @@ interface OverviewTabProps {
   snapshot: OverviewSnapshot | null;
   categories: Category[];
   activeMode: FocusMode | null;
+  focusAnchor?: string;
   loading: boolean;
   onRefresh: () => void;
   onOpenRules: () => void;
   onApplyTip?: (action: StrategyTipAction) => void;
+  onSaveFocusAnchor?: (anchor: string) => void;
 }
 
 type RangeMode = 'today' | '7d';
 
 const SERIES_COLORS = {
-  productive: '#1ED760',
-  neutral: '#F59E0B',
-  distracting: '#EF4444',
+  productive: '#6BA882',
+  neutral: '#D6A14A',
+  distracting: '#D96852',
 } as const;
+
+const MODE_ACCENT: Record<string, string> = {
+  normal: '#6BA882',
+  focus: '#E26D43',
+  free_time: '#D6A14A',
+};
+
+const CATEGORY_ACCENT: Record<string, string> = {
+  productive: '#6BA882',
+  educational: '#6D9EB8',
+  work: '#7BAE86',
+  communication: '#D6A14A',
+  entertainment: '#D96852',
+  social: '#C95248',
+  neutral: '#8A837A',
+};
+
+function resolveModeColor(modeId?: string, fallback?: string): string {
+  if (modeId && MODE_ACCENT[modeId]) return MODE_ACCENT[modeId];
+  if (
+    fallback &&
+    !['#1ed760', '#6366f1', '#10b981'].includes(fallback.toLowerCase())
+  ) {
+    return fallback;
+  }
+  return '#6BA882';
+}
+
+function resolveCategoryColor(categoryId: string, fallback?: string): string {
+  if (CATEGORY_ACCENT[categoryId]) return CATEGORY_ACCENT[categoryId];
+  if (
+    fallback &&
+    !['#1ed760', '#6366f1', '#ef4444', '#f59e0b'].includes(
+      fallback.toLowerCase()
+    )
+  ) {
+    return fallback;
+  }
+  return '#8A837A';
+}
 
 const SUB_LABELS: Record<string, string> = {
   voice: 'Voice Call',
@@ -71,6 +117,115 @@ function pickAxisMaxMs(maxValueMs: number): number {
   return Math.ceil(minutes / step) * step * 60_000;
 }
 
+function FocusAnchorBar({
+  value,
+  modeColor,
+  onSave,
+}: {
+  value: string;
+  modeColor: string;
+  onSave?: (anchor: string) => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(value);
+
+  useEffect(() => {
+    setDraft(value);
+  }, [value]);
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    onSave?.(draft);
+    setEditing(false);
+  };
+
+  return (
+    <div className="rounded-[10px] bg-[#1C1A18] border border-[rgba(244,238,228,0.08)] bezel-card px-4 py-3 mb-6">
+      {editing ? (
+        <form
+          onSubmit={handleSubmit}
+          className="flex flex-wrap items-center gap-2.5"
+        >
+          <span className="inline-flex items-center gap-2 text-[10px] font-medium uppercase tracking-[0.08em] text-[#716B62] shrink-0">
+            <Crosshair className="w-3.5 h-3.5" style={{ color: modeColor }} />
+            Focus Anchor
+          </span>
+          <input
+            type="text"
+            autoFocus
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            placeholder="What single thing matters right now?"
+            maxLength={120}
+            className="flex-1 min-w-[200px] rounded-[8px] bg-[#0E0D0C] border border-[rgba(244,238,228,0.12)] focus:border-[rgba(244,238,228,0.28)] px-3 py-1.5 text-xs text-[#F3EFE8] placeholder-[#716B62] focus:outline-none"
+          />
+          <button
+            type="submit"
+            className="inline-flex items-center gap-1 rounded-[8px] bg-[#F3EFE8] hover:bg-[#E6E0D5] text-[#141311] text-xs font-medium px-3 py-1.5 transition cursor-pointer"
+          >
+            <Check className="w-3.5 h-3.5" />
+            Save
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setDraft(value);
+              setEditing(false);
+            }}
+            className="inline-flex items-center justify-center rounded-[8px] bg-[#25221F] hover:bg-[#2E2A26] border border-[rgba(244,238,228,0.08)] text-[#A9A297] hover:text-[#F3EFE8] p-1.5 transition cursor-pointer"
+            aria-label="Cancel anchor edit"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </form>
+      ) : (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="inline-flex items-center gap-2 text-[10px] font-medium uppercase tracking-[0.08em] text-[#716B62] shrink-0">
+              <span
+                className="w-1.5 h-1.5 rounded-full"
+                style={{ backgroundColor: value ? modeColor : '#716B62' }}
+              />
+              Focus Anchor
+            </span>
+            <span className="h-3.5 w-px bg-[rgba(244,238,228,0.08)] hidden sm:block" />
+            <span
+              className={`text-xs truncate ${
+                value ? 'text-[#F3EFE8] font-medium' : 'text-[#716B62]'
+              }`}
+            >
+              {value || 'No anchor set — write one intention to keep tabs honest.'}
+            </span>
+          </div>
+
+          {onSave && (
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setEditing(true)}
+                className="inline-flex items-center gap-1.5 rounded-[8px] bg-[#25221F] hover:bg-[#2E2A26] border border-[rgba(244,238,228,0.08)] hover:border-[rgba(244,238,228,0.16)] px-2.5 py-1 text-[11px] font-medium text-[#F3EFE8] transition cursor-pointer"
+              >
+                <Pencil className="w-3 h-3 text-[#A9A297]" />
+                {value ? 'Edit' : 'Set Anchor'}
+              </button>
+              {value && (
+                <button
+                  type="button"
+                  onClick={() => onSave('')}
+                  className="inline-flex items-center justify-center rounded-[8px] text-[#716B62] hover:text-[#F3EFE8] hover:bg-[#2E2A26] p-1.5 transition cursor-pointer"
+                  aria-label="Clear focus anchor"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function SevenDayChart({
   series,
   todayKey,
@@ -92,33 +247,35 @@ function SevenDayChart({
     : null;
 
   return (
-    <div className="rounded-2xl bg-[#181818] border border-white/[0.07] p-6">
-      <div className="flex flex-wrap items-start justify-between gap-4 mb-6">
+    <div className="rounded-[10px] bg-[#1C1A18] border border-[rgba(244,238,228,0.08)] bezel-card p-6">
+      <div className="flex flex-wrap items-start justify-between gap-4 mb-4">
         <div>
-          <h2 className="text-base font-bold text-white">7-Day Focus Trend</h2>
-          <p className="text-xs text-[#b3b3b3] mt-0.5">
+          <h2 className="text-[15px] font-medium text-[#F3EFE8]">
+            7-Day Focus Trend
+          </h2>
+          <p className="text-xs text-[#A9A297] mt-0.5">
             Active foreground time split by category polarity.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-4 text-[11px] font-medium text-[#b3b3b3]">
+        <div className="flex flex-wrap items-center gap-4 text-[11px] text-[#A9A297]">
           <span className="inline-flex items-center gap-1.5">
             <span
-              className="w-2.5 h-2.5 rounded-sm"
+              className="w-2 h-2 rounded-[2px]"
               style={{ backgroundColor: SERIES_COLORS.productive }}
             />
             Productive
           </span>
           <span className="inline-flex items-center gap-1.5">
             <span
-              className="w-2.5 h-2.5 rounded-sm"
+              className="w-2 h-2 rounded-[2px]"
               style={{ backgroundColor: SERIES_COLORS.neutral }}
             />
             Neutral
           </span>
           <span className="inline-flex items-center gap-1.5">
             <span
-              className="w-2.5 h-2.5 rounded-sm"
+              className="w-2 h-2 rounded-[2px]"
               style={{ backgroundColor: SERIES_COLORS.distracting }}
             />
             Distracting
@@ -126,44 +283,45 @@ function SevenDayChart({
         </div>
       </div>
 
-      <div className="min-h-[28px] mb-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+      {/* Tactile readout bar */}
+      <div className="rounded-[6px] bg-[#0E0D0C] border border-[rgba(244,238,228,0.06)] px-3 py-1.5 min-h-[30px] mb-5 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px]">
         {hoveredDay ? (
           <>
-            <span className="font-bold text-white">
+            <span className="font-medium text-[#F3EFE8]">
               {formatShortWeekday(hoveredDay.dateKey)}{' '}
               {formatShortDateLabel(hoveredDay.dateKey)}
               {hoveredDay.dateKey === todayKey ? ' (Today)' : ''}
             </span>
-            <span className="text-[#b3b3b3] tabular-nums">
-              Total:{' '}
-              <strong className="text-white">
+            <span className="text-[#A9A297] font-clock">
+              Total{' '}
+              <span className="text-[#F3EFE8]">
                 {formatHumanDuration(hoveredDay.totalActiveMs)}
-              </strong>
+              </span>
             </span>
-            <span className="tabular-nums text-[#1ED760]">
+            <span className="font-clock text-[#6BA882]">
               {formatHumanDuration(hoveredDay.productiveMs)} prod
             </span>
-            <span className="tabular-nums text-[#F59E0B]">
+            <span className="font-clock text-[#D6A14A]">
               {formatHumanDuration(hoveredDay.neutralMs)} neutral
             </span>
-            <span className="tabular-nums text-[#EF4444]">
-              {formatHumanDuration(hoveredDay.distractingMs)} distract
+            <span className="font-clock text-[#D96852]">
+              {formatHumanDuration(hoveredDay.distractingMs)} drift
             </span>
-            <span className="tabular-nums text-[#b3b3b3]">
+            <span className="font-clock text-[#A9A297]">
               {hoveredDay.interruptionsTotal} check-ins
             </span>
           </>
         ) : (
-          <span className="text-[#727272]">
+          <span className="text-[#716B62]">
             {hasAnyData
-              ? 'Hover or focus a day bar to inspect exact totals.'
-              : 'No session history recorded yet — browse normally and Offset will chart your days here.'}
+              ? 'Hover or focus any day bar to inspect exact totals.'
+              : 'No session history yet — browse normally and Offset will chart your week here.'}
           </span>
         )}
       </div>
 
-      <div className="relative flex gap-3 h-[210px]">
-        <div className="w-12 shrink-0 flex flex-col justify-between pb-7 text-right text-[10px] text-[#727272] tabular-nums select-none">
+      <div className="relative flex gap-3 h-[216px]">
+        <div className="w-12 shrink-0 flex flex-col justify-between pb-8 text-right font-clock text-[10px] text-[#716B62] select-none">
           {yTicks.map((fraction) => (
             <span key={fraction}>
               {fraction === 0 ? '0' : formatHumanDuration(axisMaxMs * fraction)}
@@ -172,13 +330,16 @@ function SevenDayChart({
         </div>
 
         <div className="relative flex-1 flex flex-col">
-          <div className="pointer-events-none absolute inset-x-0 top-0 bottom-7 flex flex-col justify-between">
+          <div className="pointer-events-none absolute inset-x-0 top-0 bottom-8 flex flex-col justify-between">
             {yTicks.map((fraction) => (
-              <div key={fraction} className="w-full border-t border-white/[0.06]" />
+              <div
+                key={fraction}
+                className="w-full border-t border-[rgba(244,238,228,0.06)]"
+              />
             ))}
           </div>
 
-          <div className="relative z-10 flex-1 grid grid-cols-7 gap-2 sm:gap-4 items-end pb-7">
+          <div className="relative z-10 flex-1 grid grid-cols-7 gap-2 sm:gap-4 items-end pb-8">
             {series.map((day) => {
               const isToday = day.dateKey === todayKey;
               const isHovered = hoveredKey === day.dateKey;
@@ -197,16 +358,22 @@ function SevenDayChart({
                   aria-label={`${formatShortWeekday(day.dateKey)} ${formatShortDateLabel(day.dateKey)}: ${formatHumanDuration(day.totalActiveMs)} total`}
                   className="group relative h-full flex flex-col items-center justify-end focus:outline-none cursor-pointer"
                 >
+                  {isHovered && day.totalActiveMs > 0 && (
+                    <div className="pointer-events-none absolute -top-2 -translate-y-full z-20 rounded-[6px] bg-[#25221F] border border-[rgba(244,238,228,0.16)] px-2 py-1 font-clock text-[10px] text-[#F3EFE8] whitespace-nowrap shadow-lg">
+                      {formatHumanDuration(day.totalActiveMs)}
+                    </div>
+                  )}
+
                   <div
-                    className={`w-full max-w-[44px] h-full flex flex-col justify-end rounded-t-md overflow-hidden transition ${
-                      isHovered ? 'brightness-110' : 'opacity-95'
+                    className={`w-full max-w-[42px] h-full flex flex-col justify-end transition-opacity ${
+                      hoveredKey && !isHovered ? 'opacity-55' : 'opacity-100'
                     }`}
                   >
                     {day.totalActiveMs > 0 ? (
                       <div className="w-full h-full flex flex-col justify-end gap-[2px]">
                         {distractPct > 0 && (
                           <div
-                            className="w-full rounded-t-sm transition-all duration-300"
+                            className="w-full rounded-t-[2px] transition-all duration-300"
                             style={{
                               height: `${Math.max(1.5, distractPct)}%`,
                               backgroundColor: SERIES_COLORS.distracting,
@@ -233,19 +400,21 @@ function SevenDayChart({
                         )}
                       </div>
                     ) : (
-                      <div className="w-full h-[3px] rounded-full bg-white/[0.08]" />
+                      <div className="w-full h-[2px] bg-[rgba(244,238,228,0.08)]" />
                     )}
                   </div>
 
-                  <div className="absolute -bottom-7 inset-x-0 text-center leading-tight">
+                  <div className="absolute -bottom-8 inset-x-0 text-center leading-tight">
                     <div
-                      className={`text-[11px] font-semibold ${
-                        isToday || isHovered ? 'text-white' : 'text-[#b3b3b3]'
+                      className={`text-[11px] font-medium ${
+                        isToday || isHovered
+                          ? 'text-[#F3EFE8]'
+                          : 'text-[#A9A297]'
                       }`}
                     >
                       {isToday ? 'Today' : formatShortWeekday(day.dateKey)}
                     </div>
-                    <div className="text-[10px] text-[#727272] tabular-nums">
+                    <div className="font-clock text-[10px] text-[#716B62]">
                       {formatShortDateLabel(day.dateKey)}
                     </div>
                   </div>
@@ -264,28 +433,30 @@ function PeakDriftHoursCard({ hourlyDriftMs }: { hourlyDriftMs: number[] }) {
   const peakHour = maxMs > 0 ? hourlyDriftMs.indexOf(maxMs) : -1;
 
   return (
-    <div className="rounded-2xl bg-[#181818] border border-white/[0.07] p-6">
-      <div className="flex flex-wrap items-start justify-between gap-2 mb-4">
+    <div className="rounded-[10px] bg-[#1C1A18] border border-[rgba(244,238,228,0.08)] bezel-card p-6">
+      <div className="flex flex-wrap items-start justify-between gap-2 mb-5">
         <div>
-          <h2 className="text-base font-bold text-white">Peak Drift Hours</h2>
-          <p className="text-xs text-[#b3b3b3] mt-0.5">
+          <h2 className="text-[15px] font-medium text-[#F3EFE8]">
+            Peak Drift Hours
+          </h2>
+          <p className="text-xs text-[#A9A297] mt-0.5">
             When distracting sessions start across the last 7 days.
           </p>
         </div>
         {peakHour >= 0 && (
-          <span className="rounded-full bg-[#EF4444]/15 border border-[#EF4444]/30 px-2.5 py-1 text-[11px] font-semibold text-[#FCA5A5] tabular-nums">
+          <span className="rounded-[6px] bg-[rgba(201,82,72,0.14)] border border-[rgba(201,82,72,0.28)] px-2 py-0.5 font-clock text-[11px] text-[#D96852]">
             Peak {String(peakHour).padStart(2, '0')}:00
           </span>
         )}
       </div>
 
       {maxMs === 0 ? (
-        <div className="rounded-xl bg-[#121212] border border-white/[0.05] px-4 py-8 text-center text-xs text-[#727272]">
+        <div className="rounded-[8px] bg-[#0E0D0C] border border-[rgba(244,238,228,0.06)] px-4 py-8 text-center text-xs text-[#716B62]">
           No distracting sessions logged in the last 7 days.
         </div>
       ) : (
-        <div className="space-y-2">
-          <div className="h-24 grid grid-cols-24 gap-1 items-end">
+        <div className="space-y-2.5">
+          <div className="h-24 grid grid-cols-24 gap-1 items-end border-b border-[rgba(244,238,228,0.08)] pb-1">
             {hourlyDriftMs.map((ms, hour) => {
               const pct = maxMs > 0 ? Math.round((ms / maxMs) * 100) : 0;
               const isPeak = hour === peakHour && ms > 0;
@@ -296,20 +467,22 @@ function PeakDriftHoursCard({ hourlyDriftMs }: { hourlyDriftMs: number[] }) {
                   className="h-full flex items-end"
                 >
                   <div
-                    className={`w-full rounded-t-xs transition-all duration-300 ${
+                    className={`w-full rounded-t-[2px] transition-all duration-300 ${
                       ms === 0
-                        ? 'bg-white/[0.05] h-[2px]'
+                        ? 'bg-[rgba(244,238,228,0.05)] h-[2px]'
                         : isPeak
-                          ? 'bg-[#EF4444]'
-                          : 'bg-[#FB7185]/70'
+                          ? 'bg-[#C95248]'
+                          : 'bg-[#D96852]/65'
                     }`}
-                    style={ms > 0 ? { height: `${Math.max(8, pct)}%` } : undefined}
+                    style={
+                      ms > 0 ? { height: `${Math.max(8, pct)}%` } : undefined
+                    }
                   />
                 </div>
               );
             })}
           </div>
-          <div className="flex justify-between text-[10px] text-[#727272] tabular-nums">
+          <div className="flex justify-between font-clock text-[10px] text-[#716B62]">
             <span>00:00</span>
             <span>06:00</span>
             <span>12:00</span>
@@ -330,54 +503,72 @@ function StrategyTipsCard({
   onApplyTip?: (action: StrategyTipAction) => void;
 }) {
   const toneStyles: Record<StrategyTip['tone'], string> = {
-    warning: 'border-[#F59E0B]/30 bg-[#F59E0B]/[0.06]',
-    insight: 'border-[#38BDF8]/30 bg-[#38BDF8]/[0.06]',
-    positive: 'border-[#1ED760]/30 bg-[#1ED760]/[0.06]',
+    warning:
+      'border-[rgba(214,161,74,0.24)] bg-[rgba(214,161,74,0.06)]',
+    insight:
+      'border-[rgba(109,158,184,0.24)] bg-[rgba(109,158,184,0.06)]',
+    positive:
+      'border-[rgba(107,168,130,0.24)] bg-[rgba(107,168,130,0.06)]',
+  };
+
+  const toneDot: Record<StrategyTip['tone'], string> = {
+    warning: '#D6A14A',
+    insight: '#6D9EB8',
+    positive: '#6BA882',
   };
 
   return (
-    <div className="rounded-2xl bg-[#181818] border border-white/[0.07] p-6">
+    <div className="rounded-[10px] bg-[#1C1A18] border border-[rgba(244,238,228,0.08)] bezel-card p-6">
       <div className="flex items-center gap-2 mb-1">
-        <Lightbulb className="w-4 h-4 text-[#1ED760]" />
-        <h2 className="text-base font-bold text-white">Strategy Tips</h2>
+        <Lightbulb className="w-4 h-4 text-[#D6A14A]" />
+        <h2 className="text-[15px] font-medium text-[#F3EFE8]">
+          Strategy Tips
+        </h2>
       </div>
-      <p className="text-xs text-[#b3b3b3] mb-4">
+      <p className="text-xs text-[#A9A297] mb-4">
         Local feedback from your last 7 days to help tune your rules.
       </p>
 
       {tips.length === 0 ? (
-        <div className="rounded-xl bg-[#121212] border border-white/[0.05] px-4 py-8 text-center text-xs text-[#727272]">
-          Keep browsing for a few sessions and Offset will surface personalized
-          rule-tuning suggestions here.
+        <div className="rounded-[8px] bg-[#0E0D0C] border border-[rgba(244,238,228,0.06)] px-4 py-8 text-center text-xs text-[#716B62]">
+          Keep browsing for a few sessions and Offset will surface rule-tuning
+          notes here.
         </div>
       ) : (
         <ul className="space-y-2.5">
-          {tips.map((tip) => (
-            <li
-              key={tip.id}
-              className={`rounded-xl border p-3.5 ${toneStyles[tip.tone]}`}
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="text-xs font-bold text-white mb-0.5">
-                    {tip.title}
+          {tips.map((tip) => {
+            const action = tip.action;
+            return (
+              <li
+                key={tip.id}
+                className={`rounded-[8px] border p-3.5 ${toneStyles[tip.tone]}`}
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 text-xs font-medium text-[#F3EFE8] mb-1">
+                      <span
+                        className="w-1.5 h-1.5 rounded-full shrink-0"
+                        style={{ backgroundColor: toneDot[tip.tone] }}
+                      />
+                      <span>{tip.title}</span>
+                    </div>
+                    <p className="text-[11px] text-[#A9A297] leading-relaxed pl-3.5">
+                      {tip.detail}
+                    </p>
                   </div>
-                  <p className="text-[11px] text-[#d4d4d4] leading-relaxed">
-                    {tip.detail}
-                  </p>
+                  {action && onApplyTip && (
+                    <button
+                      type="button"
+                      onClick={() => onApplyTip(action)}
+                      className="shrink-0 rounded-[8px] bg-[#25221F] hover:bg-[#F3EFE8] border border-[rgba(244,238,228,0.12)] hover:border-[#F3EFE8] text-[#F3EFE8] hover:text-[#141311] text-[11px] font-medium px-3 py-1.5 transition cursor-pointer whitespace-nowrap"
+                    >
+                      {action.label}
+                    </button>
+                  )}
                 </div>
-                {tip.action && onApplyTip && (
-                  <button
-                    type="button"
-                    onClick={() => onApplyTip(tip.action!)}
-                    className="shrink-0 rounded-full bg-white/10 hover:bg-[#1ED760] hover:text-black text-white text-[10px] font-bold px-2.5 py-1 transition cursor-pointer whitespace-nowrap"
-                  >
-                    {tip.action.label}
-                  </button>
-                )}
-              </div>
-            </li>
-          ))}
+              </li>
+            );
+          })}
         </ul>
       )}
     </div>
@@ -388,46 +579,48 @@ function EscapeTriggersCard({ triggers }: { triggers: EscapeTriggerEntry[] }) {
   const maxCount = Math.max(1, ...triggers.map((t) => t.count));
 
   return (
-    <div className="rounded-2xl bg-[#181818] border border-white/[0.07] p-6">
+    <div className="rounded-[10px] bg-[#1C1A18] border border-[rgba(244,238,228,0.08)] bezel-card p-6">
       <div className="mb-4">
-        <h2 className="text-base font-bold text-white">Escape Triggers</h2>
-        <p className="text-xs text-[#b3b3b3] mt-0.5">
+        <h2 className="text-[15px] font-medium text-[#F3EFE8]">
+          Escape Triggers
+        </h2>
+        <p className="text-xs text-[#A9A297] mt-0.5">
           Top site switches that led into distracting sessions over the last 7
           days.
         </p>
       </div>
 
       {triggers.length === 0 ? (
-        <div className="rounded-xl bg-[#121212] border border-white/[0.05] px-4 py-6 text-center text-xs text-[#727272]">
+        <div className="rounded-[8px] bg-[#0E0D0C] border border-[rgba(244,238,228,0.06)] px-4 py-6 text-center text-xs text-[#716B62]">
           No escape transitions recorded yet — Offset will surface which sites
           pull you off task here.
         </div>
       ) : (
-        <ul className="space-y-2.5">
+        <ul className="space-y-2">
           {triggers.slice(0, 6).map((t) => {
             const widthPct = Math.max(8, Math.round((t.count / maxCount) * 100));
             return (
               <li
                 key={`${t.fromDomain}->${t.toDomain}`}
-                className="rounded-xl bg-[#121212] border border-white/[0.05] px-3.5 py-2.5 space-y-1.5"
+                className="rounded-[8px] bg-[#0E0D0C] border border-[rgba(244,238,228,0.06)] px-3.5 py-2.5 space-y-2"
               >
                 <div className="flex items-center justify-between gap-3 text-xs">
                   <div className="flex items-center gap-2 min-w-0">
-                    <span className="font-semibold text-[#d4d4d4] truncate">
+                    <span className="font-medium text-[#A9A297] truncate">
                       {t.fromDomain}
                     </span>
-                    <ArrowRight className="w-3.5 h-3.5 text-[#727272] shrink-0" />
-                    <span className="font-semibold text-[#FCA5A5] truncate">
+                    <ArrowRight className="w-3 h-3 text-[#716B62] shrink-0" />
+                    <span className="font-medium text-[#F3EFE8] truncate">
                       {t.toDomain}
                     </span>
                   </div>
-                  <span className="rounded-full bg-[#EF4444]/15 border border-[#EF4444]/30 px-2 py-0.5 text-[11px] font-bold text-[#FCA5A5] tabular-nums shrink-0">
+                  <span className="rounded-[6px] bg-[rgba(217,104,82,0.14)] border border-[rgba(217,104,82,0.28)] px-2 py-0.5 font-clock text-[10px] text-[#D96852] shrink-0">
                     {t.count}×
                   </span>
                 </div>
-                <div className="h-1 w-full rounded-full bg-white/[0.06] overflow-hidden">
+                <div className="h-[3px] w-full bg-[rgba(244,238,228,0.06)] overflow-hidden">
                   <div
-                    className="h-full rounded-full bg-[#FB7185]/80 transition-all duration-300"
+                    className="h-full bg-[#D96852] transition-all duration-300"
                     style={{ width: `${widthPct}%` }}
                   />
                 </div>
@@ -444,10 +637,12 @@ export function OverviewTab({
   snapshot,
   categories,
   activeMode,
+  focusAnchor = '',
   loading,
   onRefresh,
   onOpenRules,
   onApplyTip,
+  onSaveFocusAnchor,
 }: OverviewTabProps) {
   const [range, setRange] = useState<RangeMode>('7d');
   const [expandedDomain, setExpandedDomain] = useState<string | null>(null);
@@ -468,27 +663,29 @@ export function OverviewTab({
 
   const maxDomainMs = useMemo(
     () =>
-      Math.max(
-        1,
-        ...topDomains.map((d) => d.activeMs + (d.voiceMs ?? 0))
-      ),
+      Math.max(1, ...topDomains.map((d) => d.activeMs + (d.voiceMs ?? 0))),
     [topDomains]
   );
 
-  const modeColor = activeMode?.color ?? '#1ED760';
+  const modeColor = resolveModeColor(activeMode?.id, activeMode?.color);
+  const totalVoiceMs = totals?.totalVoiceMs ?? 0;
 
   const outcomeRows = [
-    { label: 'Left site', count: outcomes?.exitsCount ?? 0, color: '#1ED760' },
-    { label: 'Took a break', count: outcomes?.breaksCount ?? 0, color: '#38BDF8' },
+    { label: 'Left site', count: outcomes?.exitsCount ?? 0, color: '#6BA882' },
+    {
+      label: 'Took a break',
+      count: outcomes?.breaksCount ?? 0,
+      color: '#6D9EB8',
+    },
     {
       label: 'Snoozed / continued',
       count: outcomes?.continuesCount ?? 0,
-      color: '#F59E0B',
+      color: '#D6A14A',
     },
     {
       label: 'Intentional override',
       count: outcomes?.intentionalCount ?? 0,
-      color: '#A78BFA',
+      color: '#E26D43',
     },
   ];
   const outcomeTotal = Math.max(
@@ -498,7 +695,9 @@ export function OverviewTab({
 
   const intentEntries = useMemo(
     () =>
-      Object.entries(snapshot?.intentBreakdown ?? {}).sort((a, b) => b[1] - a[1]),
+      Object.entries(snapshot?.intentBreakdown ?? {}).sort(
+        (a, b) => b[1] - a[1]
+      ),
     [snapshot?.intentBreakdown]
   );
 
@@ -514,29 +713,34 @@ export function OverviewTab({
     URL.revokeObjectURL(url);
   };
 
+  const driftDelta = snapshot?.weekDelta?.distractingDeltaPct;
+
   return (
     <>
-      <header className="flex flex-wrap items-end justify-between gap-4 mb-8">
+      <header className="flex flex-wrap items-end justify-between gap-4 mb-6">
         <div>
-          <div className="flex items-center gap-2 text-xs font-semibold text-[#b3b3b3] mb-2">
+          <div className="flex items-center gap-2 text-[11px] font-medium text-[#A9A297] mb-2">
             <span
-              className="w-2 h-2 rounded-full"
+              className="w-1.5 h-1.5 rounded-full"
               style={{ backgroundColor: modeColor }}
             />
             <span>{activeMode?.name ?? 'Balanced'}</span>
-            <span className="text-[#727272]">·</span>
-            <span>Local Overview</span>
+            <span className="text-[#716B62]">·</span>
+            <span className="text-[#716B62]">
+              {range === 'today' ? 'Today' : 'Last 7 days'}
+            </span>
           </div>
-          <h1 className="text-3xl font-extrabold tracking-tight">Overview</h1>
-          <p className="text-sm text-[#b3b3b3] mt-1">
-            Daily rollups, Discord voice time, drift hours, and local strategy
-            feedback.
+          <h1 className="font-editorial text-[34px] font-normal leading-tight text-[#F3EFE8]">
+            Overview
+          </h1>
+          <p className="text-[13px] text-[#A9A297] mt-1">
+            Daily rollups, Discord voice time, drift hours, and rule feedback.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <div
-            className="inline-flex rounded-full bg-[#181818] border border-white/[0.08] p-1"
+            className="inline-flex rounded-[8px] bg-[#0E0D0C] border border-[rgba(244,238,228,0.08)] p-0.5"
             role="tablist"
             aria-label="Overview timeframe"
           >
@@ -545,10 +749,10 @@ export function OverviewTab({
               role="tab"
               aria-selected={range === 'today'}
               onClick={() => setRange('today')}
-              className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition cursor-pointer ${
+              className={`px-3 py-1.5 rounded-[6px] text-xs font-medium transition cursor-pointer ${
                 range === 'today'
-                  ? 'bg-white text-black'
-                  : 'text-[#b3b3b3] hover:text-white'
+                  ? 'bg-[#25221F] text-[#F3EFE8] border border-[rgba(244,238,228,0.1)]'
+                  : 'text-[#A9A297] border border-transparent hover:text-[#F3EFE8]'
               }`}
             >
               Today
@@ -558,10 +762,10 @@ export function OverviewTab({
               role="tab"
               aria-selected={range === '7d'}
               onClick={() => setRange('7d')}
-              className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition cursor-pointer ${
+              className={`px-3 py-1.5 rounded-[6px] text-xs font-medium transition cursor-pointer ${
                 range === '7d'
-                  ? 'bg-white text-black'
-                  : 'text-[#b3b3b3] hover:text-white'
+                  ? 'bg-[#25221F] text-[#F3EFE8] border border-[rgba(244,238,228,0.1)]'
+                  : 'text-[#A9A297] border border-transparent hover:text-[#F3EFE8]'
               }`}
             >
               7 Days
@@ -572,9 +776,9 @@ export function OverviewTab({
             type="button"
             onClick={handleExportDigest}
             disabled={!snapshot}
-            className="inline-flex items-center gap-1.5 rounded-full bg-[#181818] hover:bg-[#242424] border border-white/[0.08] px-3.5 py-2 text-xs font-semibold text-white transition cursor-pointer disabled:opacity-40"
+            className="inline-flex items-center gap-1.5 rounded-[8px] bg-[#1C1A18] hover:bg-[#25221F] border border-[rgba(244,238,228,0.08)] hover:border-[rgba(244,238,228,0.16)] bezel-card px-3.5 py-2 text-xs font-medium text-[#F3EFE8] transition cursor-pointer disabled:opacity-40"
           >
-            <Download className="w-3.5 h-3.5" />
+            <Download className="w-3.5 h-3.5 text-[#A9A297]" />
             <span>Export .md</span>
           </button>
 
@@ -582,82 +786,95 @@ export function OverviewTab({
             type="button"
             onClick={onRefresh}
             aria-label="Refresh overview data"
-            className="inline-flex items-center justify-center w-9 h-9 rounded-full bg-[#181818] hover:bg-[#242424] border border-white/[0.08] text-[#b3b3b3] hover:text-white transition cursor-pointer"
+            className="inline-flex items-center justify-center w-9 h-9 rounded-[8px] bg-[#1C1A18] hover:bg-[#25221F] border border-[rgba(244,238,228,0.08)] hover:border-[rgba(244,238,228,0.16)] bezel-card text-[#A9A297] hover:text-[#F3EFE8] transition cursor-pointer"
           >
-            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
           </button>
         </div>
       </header>
 
-      {/* Stat Cards */}
+      {/* Focus Anchor Bar */}
+      <FocusAnchorBar
+        value={focusAnchor}
+        modeColor={modeColor}
+        onSave={onSaveFocusAnchor}
+      />
+
+      {/* Metric Cards */}
       <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
-        <div className="rounded-2xl bg-[#181818] border border-white/[0.07] p-5">
-          <div className="flex items-center justify-between text-xs font-semibold text-[#b3b3b3] mb-3">
-            <span>Active Time</span>
-            <Clock className="w-4 h-4 text-[#b3b3b3]" />
+        <div className="rounded-[10px] bg-[#1C1A18] border border-[rgba(244,238,228,0.08)] bezel-card p-5 flex flex-col justify-between">
+          <div>
+            <div className="flex items-center justify-between text-xs text-[#A9A297] mb-3">
+              <span>Active Time</span>
+              <Clock className="w-3.5 h-3.5 text-[#716B62]" />
+            </div>
+            <div className="font-clock text-[26px] leading-none font-normal tracking-tight text-[#F3EFE8]">
+              {formatHumanDuration(totals?.totalActiveMs ?? 0)}
+            </div>
           </div>
-          <div className="text-2xl font-extrabold tabular-nums tracking-tight">
-            {formatHumanDuration(totals?.totalActiveMs ?? 0)}
-          </div>
-          <div className="text-[11px] text-[#727272] mt-1.5 tabular-nums flex flex-wrap items-center gap-1.5">
+          <div className="border-t border-[rgba(244,238,228,0.06)] pt-2.5 mt-4 font-clock text-[10px] text-[#716B62] flex flex-wrap items-center gap-1.5">
             <span>
-              {(totals?.totalVoiceMs ?? 0) > 0
-                ? `+ ${formatHumanDuration(totals!.totalVoiceMs)} Discord voice`
-                : `${range === 'today' ? 'Today' : 'Last 7 days'} · ${formatHumanDuration(totals?.distractingMs ?? 0)} distracting`}
+              {totalVoiceMs > 0
+                ? `+ ${formatHumanDuration(totalVoiceMs)} voice`
+                : `${formatHumanDuration(totals?.distractingMs ?? 0)} drift`}
             </span>
-            {range === '7d' &&
-              snapshot?.weekDelta?.distractingDeltaPct !== null &&
-              snapshot?.weekDelta?.distractingDeltaPct !== undefined && (
-                <span
-                  className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
-                    snapshot.weekDelta.distractingDeltaPct <= 0
-                      ? 'bg-[#1ED760]/15 text-[#1ED760]'
-                      : 'bg-[#EF4444]/15 text-[#FCA5A5]'
-                  }`}
-                >
-                  {snapshot.weekDelta.distractingDeltaPct > 0 ? '+' : ''}
-                  {snapshot.weekDelta.distractingDeltaPct}% drift vs prev 7d
-                </span>
-              )}
+            {range === '7d' && driftDelta !== null && driftDelta !== undefined && (
+              <span
+                className={`rounded-[6px] px-1.5 py-0.5 text-[10px] ${
+                  driftDelta <= 0
+                    ? 'bg-[rgba(107,168,130,0.14)] text-[#6BA882]'
+                    : 'bg-[rgba(217,104,82,0.14)] text-[#D96852]'
+                }`}
+              >
+                {driftDelta > 0 ? '+' : ''}
+                {driftDelta}% vs prev 7d
+              </span>
+            )}
           </div>
         </div>
 
-        <div className="rounded-2xl bg-[#181818] border border-white/[0.07] p-5">
-          <div className="flex items-center justify-between text-xs font-semibold text-[#b3b3b3] mb-3">
-            <span>True Recovery Rate</span>
-            <RotateCcw className="w-4 h-4 text-[#1ED760]" />
+        <div className="rounded-[10px] bg-[#1C1A18] border border-[rgba(244,238,228,0.08)] bezel-card p-5 flex flex-col justify-between">
+          <div>
+            <div className="flex items-center justify-between text-xs text-[#A9A297] mb-3">
+              <span>True Recovery</span>
+              <RotateCcw className="w-3.5 h-3.5 text-[#6BA882]" />
+            </div>
+            <div className="font-clock text-[26px] leading-none font-normal tracking-tight text-[#6BA882]">
+              {snapshot?.trueRecoveryRatePct ?? 0}%
+            </div>
           </div>
-          <div className="text-2xl font-extrabold tabular-nums tracking-tight text-[#1ED760]">
-            {snapshot?.trueRecoveryRatePct ?? 0}%
-          </div>
-          <div className="text-[11px] text-[#727272] mt-1.5 tabular-nums">
-            Clean streak: {formatHumanDuration(snapshot?.longestCleanStreakMs ?? 0)}
+          <div className="border-t border-[rgba(244,238,228,0.06)] pt-2.5 mt-4 font-clock text-[10px] text-[#716B62]">
+            Clean streak {formatHumanDuration(snapshot?.longestCleanStreakMs ?? 0)}
           </div>
         </div>
 
-        <div className="rounded-2xl bg-[#181818] border border-white/[0.07] p-5">
-          <div className="flex items-center justify-between text-xs font-semibold text-[#b3b3b3] mb-3">
-            <span>Check-ins</span>
-            <Activity className="w-4 h-4 text-[#F59E0B]" />
+        <div className="rounded-[10px] bg-[#1C1A18] border border-[rgba(244,238,228,0.08)] bezel-card p-5 flex flex-col justify-between">
+          <div>
+            <div className="flex items-center justify-between text-xs text-[#A9A297] mb-3">
+              <span>Check-ins</span>
+              <Activity className="w-3.5 h-3.5 text-[#D6A14A]" />
+            </div>
+            <div className="font-clock text-[26px] leading-none font-normal tracking-tight text-[#F3EFE8]">
+              {totals?.interruptionsTotal ?? 0}
+            </div>
           </div>
-          <div className="text-2xl font-extrabold tabular-nums tracking-tight">
-            {totals?.interruptionsTotal ?? 0}
-          </div>
-          <div className="text-[11px] text-[#727272] mt-1.5 tabular-nums">
+          <div className="border-t border-[rgba(244,238,228,0.06)] pt-2.5 mt-4 font-clock text-[10px] text-[#716B62]">
             {totals?.continuesCount ?? 0} snoozed ·{' '}
             {totals?.intentionalCount ?? 0} intentional
           </div>
         </div>
 
-        <div className="rounded-2xl bg-[#181818] border border-white/[0.07] p-5">
-          <div className="flex items-center justify-between text-xs font-semibold text-[#b3b3b3] mb-3">
-            <span>Mindful Exits</span>
-            <LogOut className="w-4 h-4 text-[#38BDF8]" />
+        <div className="rounded-[10px] bg-[#1C1A18] border border-[rgba(244,238,228,0.08)] bezel-card p-5 flex flex-col justify-between">
+          <div>
+            <div className="flex items-center justify-between text-xs text-[#A9A297] mb-3">
+              <span>Mindful Exits</span>
+              <LogOut className="w-3.5 h-3.5 text-[#6D9EB8]" />
+            </div>
+            <div className="font-clock text-[26px] leading-none font-normal tracking-tight text-[#F3EFE8]">
+              {(totals?.exitsCount ?? 0) + (totals?.breaksCount ?? 0)}
+            </div>
           </div>
-          <div className="text-2xl font-extrabold tabular-nums tracking-tight">
-            {(totals?.exitsCount ?? 0) + (totals?.breaksCount ?? 0)}
-          </div>
-          <div className="text-[11px] text-[#727272] mt-1.5 tabular-nums">
+          <div className="border-t border-[rgba(244,238,228,0.06)] pt-2.5 mt-4 font-clock text-[10px] text-[#716B62]">
             {totals?.leaveRatePct ?? 0}% leave or break rate
           </div>
         </div>
@@ -673,42 +890,44 @@ export function OverviewTab({
 
       {/* Top Websites + Check-in Outcomes */}
       <section className="grid grid-cols-1 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)] gap-4 mb-6">
-        <div className="rounded-2xl bg-[#181818] border border-white/[0.07] p-6">
-          <div className="flex items-center justify-between gap-3 mb-5">
+        <div className="rounded-[10px] bg-[#1C1A18] border border-[rgba(244,238,228,0.08)] bezel-card p-6">
+          <div className="flex items-center justify-between gap-3 mb-4">
             <div>
-              <h2 className="text-base font-bold text-white">Top Websites</h2>
-              <p className="text-xs text-[#b3b3b3] mt-0.5">
-                Click a row to inspect sub-activity (Voice vs. Text, Shorts vs.
-                Watch) and streaks.
+              <h2 className="text-[15px] font-medium text-[#F3EFE8]">
+                Top Websites
+              </h2>
+              <p className="text-xs text-[#A9A297] mt-0.5">
+                Click a row to inspect sub-activity and session streaks.
               </p>
             </div>
             <button
               type="button"
               onClick={onOpenRules}
-              className="inline-flex items-center gap-1 text-xs font-semibold text-[#1ED760] hover:underline cursor-pointer shrink-0"
+              className="inline-flex items-center gap-1 rounded-[8px] px-2.5 py-1.5 text-xs font-medium text-[#A9A297] hover:text-[#F3EFE8] hover:bg-[#25221F] border border-transparent hover:border-[rgba(244,238,228,0.08)] transition cursor-pointer shrink-0"
             >
-              <span>Manage Rules</span>
+              <span>Websites</span>
               <ArrowUpRight className="w-3.5 h-3.5" />
             </button>
           </div>
 
           {topDomains.length === 0 ? (
-            <div className="rounded-xl bg-[#121212] border border-white/[0.05] px-5 py-10 text-center">
-              <ShieldCheck className="w-6 h-6 text-[#727272] mx-auto mb-2" />
-              <p className="text-sm font-semibold text-white">
+            <div className="rounded-[8px] bg-[#0E0D0C] border border-[rgba(244,238,228,0.06)] px-5 py-10 text-center">
+              <ShieldCheck className="w-5 h-5 text-[#716B62] mx-auto mb-2" />
+              <p className="text-sm font-medium text-[#F3EFE8]">
                 No tracked sites yet
               </p>
-              <p className="text-xs text-[#727272] mt-1">
-                Visit any monitored site with this tab focused to start building
-                your local summary.
+              <p className="text-xs text-[#716B62] mt-1">
+                Visit any monitored site with this tab focused to build your
+                local summary.
               </p>
             </div>
           ) : (
-            <ul className="space-y-3.5">
+            <ul className="divide-y divide-[rgba(244,238,228,0.06)]">
               {topDomains.map((entry, idx) => {
                 const cat = categoryMap.get(entry.categoryId);
-                const color = cat?.color ?? '#A1A1AA';
-                const combinedMs = entry.activeMs + (entry.voiceMs ?? 0);
+                const color = resolveCategoryColor(entry.categoryId, cat?.color);
+                const voiceMs = entry.voiceMs ?? 0;
+                const combinedMs = entry.activeMs + voiceMs;
                 const widthPct = Math.max(
                   3,
                   Math.round((combinedMs / maxDomainMs) * 100)
@@ -719,7 +938,7 @@ export function OverviewTab({
                 );
 
                 return (
-                  <li key={entry.domain} className="space-y-1.5">
+                  <li key={entry.domain} className="py-3 first:pt-1 last:pb-1">
                     <button
                       type="button"
                       onClick={() =>
@@ -727,96 +946,98 @@ export function OverviewTab({
                       }
                       className="w-full text-left cursor-pointer group"
                     >
-                      <div className="flex items-center justify-between gap-3 text-sm mb-1.5">
+                      <div className="flex items-center justify-between gap-3 text-sm mb-2">
                         <div className="flex items-center gap-2 min-w-0">
                           {isExpanded ? (
-                            <ChevronDown className="w-3.5 h-3.5 text-[#727272] shrink-0" />
+                            <ChevronDown className="w-3.5 h-3.5 text-[#716B62] shrink-0" />
                           ) : (
-                            <ChevronRight className="w-3.5 h-3.5 text-[#727272] shrink-0" />
+                            <ChevronRight className="w-3.5 h-3.5 text-[#716B62] shrink-0" />
                           )}
-                          <span className="w-4 text-[11px] font-bold text-[#727272] tabular-nums shrink-0">
+                          <span className="w-4 font-clock text-[10px] text-[#716B62] shrink-0">
                             {idx + 1}
                           </span>
                           <span
-                            className="w-2 h-2 rounded-full shrink-0"
+                            className="w-1.5 h-1.5 rounded-full shrink-0"
                             style={{ backgroundColor: color }}
                           />
-                          <span className="font-semibold text-white truncate group-hover:text-[#1ED760] transition">
+                          <span className="font-medium text-[#F3EFE8] truncate group-hover:underline decoration-[rgba(244,238,228,0.3)] underline-offset-4">
                             {entry.domain}
                           </span>
-                          {(entry.voiceMs ?? 0) > 0 && (
-                            <span className="inline-flex items-center gap-1 rounded-full bg-[#6366F1]/20 border border-[#6366F1]/40 px-2 py-0.5 text-[10px] font-semibold text-[#C7D2FE] shrink-0 tabular-nums">
+                          {voiceMs > 0 && (
+                            <span className="inline-flex items-center gap-1 rounded-[6px] bg-[rgba(214,161,74,0.12)] border border-[rgba(214,161,74,0.28)] px-1.5 py-0.5 font-clock text-[10px] text-[#D6A14A] shrink-0">
                               <Mic className="w-2.5 h-2.5" />
-                              {formatHumanDuration(entry.voiceMs!)}
+                              {formatHumanDuration(voiceMs)}
                             </span>
                           )}
                         </div>
 
-                        <div className="flex items-center gap-3 shrink-0 tabular-nums">
+                        <div className="flex items-center gap-3 shrink-0">
                           {entry.interruptions > 0 && (
-                            <span className="hidden sm:inline text-[11px] text-[#727272]">
+                            <span className="hidden sm:inline font-clock text-[10px] text-[#716B62]">
                               {entry.interruptions} check-in
                               {entry.interruptions === 1 ? '' : 's'}
                               {entry.exits > 0 ? ` · ${entry.exits} left` : ''}
                             </span>
                           )}
-                          <span className="font-bold text-white text-xs min-w-[48px] text-right">
+                          <span className="font-clock text-xs text-[#F3EFE8] min-w-[52px] text-right">
                             {formatHumanDuration(entry.activeMs)}
                           </span>
                         </div>
                       </div>
 
-                      <div className="h-1.5 w-full rounded-full bg-white/[0.06] overflow-hidden pl-10">
-                        <div
-                          className="h-full rounded-full transition-all duration-300"
-                          style={{
-                            width: `${widthPct}%`,
-                            backgroundColor: color,
-                          }}
-                        />
+                      <div className="pl-10">
+                        <div className="h-[3px] w-full bg-[rgba(244,238,228,0.06)] overflow-hidden">
+                          <div
+                            className="h-full transition-all duration-300"
+                            style={{
+                              width: `${widthPct}%`,
+                              backgroundColor: color,
+                            }}
+                          />
+                        </div>
                       </div>
                     </button>
 
                     {isExpanded && (
-                      <div className="ml-10 mt-2 rounded-xl bg-[#121212] border border-white/[0.06] p-3 text-xs space-y-2">
-                        <div className="flex flex-wrap gap-x-5 gap-y-1 text-[#b3b3b3] tabular-nums">
+                      <div className="ml-10 mt-2.5 rounded-[8px] bg-[#0E0D0C] border border-[rgba(244,238,228,0.06)] p-3 text-xs space-y-2">
+                        <div className="flex flex-wrap gap-x-5 gap-y-1 text-[#A9A297] font-clock text-[11px]">
                           <span>
-                            Visits:{' '}
-                            <strong className="text-white">
+                            Visits{' '}
+                            <span className="text-[#F3EFE8]">
                               {entry.visitCount ?? 0}
-                            </strong>
+                            </span>
                           </span>
                           <span>
-                            Longest streak:{' '}
-                            <strong className="text-white">
+                            Longest{' '}
+                            <span className="text-[#F3EFE8]">
                               {formatHumanDuration(entry.longestSessionMs ?? 0)}
-                            </strong>
+                            </span>
                           </span>
                           <span>
-                            Check-ins:{' '}
-                            <strong className="text-white">
+                            Check-ins{' '}
+                            <span className="text-[#F3EFE8]">
                               {entry.interruptions}
-                            </strong>
+                            </span>
                           </span>
                           <span>
-                            Left:{' '}
-                            <strong className="text-[#1ED760]">
+                            Left{' '}
+                            <span className="text-[#6BA882]">
                               {entry.exits}
-                            </strong>
+                            </span>
                           </span>
                         </div>
 
                         {subEntries.length > 0 && (
-                          <div className="flex flex-wrap gap-2 pt-1.5 border-t border-white/[0.06]">
+                          <div className="flex flex-wrap gap-1.5 pt-2 border-t border-[rgba(244,238,228,0.06)]">
                             {subEntries.map(([key, ms]) => (
                               <span
                                 key={key}
-                                className="inline-flex items-center gap-1.5 rounded-full bg-white/[0.06] px-2.5 py-1 text-[11px] tabular-nums"
+                                className="inline-flex items-center gap-1.5 rounded-[6px] bg-[#1C1A18] border border-[rgba(244,238,228,0.08)] px-2 py-0.5 text-[10px] font-clock"
                               >
-                                <span className="text-[#b3b3b3]">
+                                <span className="text-[#A9A297] font-sans">
                                   {SUB_LABELS[key] ?? key}
                                 </span>
-                                <span className="font-bold text-white">
+                                <span className="text-[#F3EFE8]">
                                   {formatHumanDuration(ms)}
                                 </span>
                               </span>
@@ -833,18 +1054,20 @@ export function OverviewTab({
         </div>
 
         {/* Check-in Outcomes + Intent Breakdown */}
-        <div className="rounded-2xl bg-[#181818] border border-white/[0.07] p-6">
-          <h2 className="text-base font-bold text-white">Check-in Outcomes</h2>
-          <p className="text-xs text-[#b3b3b3] mt-0.5 mb-5">
+        <div className="rounded-[10px] bg-[#1C1A18] border border-[rgba(244,238,228,0.08)] bezel-card p-6">
+          <h2 className="text-[15px] font-medium text-[#F3EFE8]">
+            Check-in Outcomes
+          </h2>
+          <p className="text-xs text-[#A9A297] mt-0.5 mb-5">
             How you responded when Offset checked in.
           </p>
 
           {(totals?.interruptionsTotal ?? 0) === 0 ? (
-            <div className="rounded-xl bg-[#121212] border border-white/[0.05] px-5 py-10 text-center">
-              <p className="text-sm font-semibold text-white">
+            <div className="rounded-[8px] bg-[#0E0D0C] border border-[rgba(244,238,228,0.06)] px-5 py-10 text-center">
+              <p className="text-sm font-medium text-[#F3EFE8]">
                 No check-ins yet
               </p>
-              <p className="text-xs text-[#727272] mt-1">
+              <p className="text-xs text-[#716B62] mt-1">
                 Responses from the 3-stage ladder will appear here.
               </p>
             </div>
@@ -855,19 +1078,15 @@ export function OverviewTab({
                 return (
                   <div key={row.label} className="space-y-1.5">
                     <div className="flex items-center justify-between text-xs">
-                      <span className="font-medium text-[#d4d4d4]">
-                        {row.label}
-                      </span>
-                      <span className="tabular-nums text-white font-semibold">
+                      <span className="text-[#A9A297]">{row.label}</span>
+                      <span className="font-clock text-[#F3EFE8]">
                         {row.count}{' '}
-                        <span className="text-[#727272] font-normal">
-                          ({pct}%)
-                        </span>
+                        <span className="text-[#716B62]">({pct}%)</span>
                       </span>
                     </div>
-                    <div className="h-2 w-full rounded-full bg-white/[0.06] overflow-hidden">
+                    <div className="h-[4px] w-full bg-[rgba(244,238,228,0.06)] overflow-hidden">
                       <div
-                        className="h-full rounded-full transition-all duration-300"
+                        className="h-full transition-all duration-300"
                         style={{
                           width: `${row.count > 0 ? Math.max(4, pct) : 0}%`,
                           backgroundColor: row.color,
@@ -879,26 +1098,29 @@ export function OverviewTab({
               })}
 
               {intentEntries.length > 0 && (
-                <div className="pt-3 border-t border-white/[0.06]">
-                  <div className="text-[10px] font-bold uppercase tracking-wider text-[#727272] mb-2">
+                <div className="pt-3 border-t border-[rgba(244,238,228,0.06)]">
+                  <div className="text-[10px] font-medium uppercase tracking-[0.08em] text-[#716B62] mb-2">
                     Intent tags (7d)
                   </div>
                   <div className="flex flex-wrap gap-1.5">
                     {intentEntries.map(([tag, count]) => (
                       <span
                         key={tag}
-                        className="rounded-full bg-white/[0.06] px-2.5 py-1 text-[11px] text-[#d4d4d4] tabular-nums"
+                        className="rounded-[6px] bg-[#0E0D0C] border border-[rgba(244,238,228,0.06)] px-2 py-0.5 text-[11px] text-[#A9A297]"
                       >
-                        {tag} <strong className="text-white">{count}</strong>
+                        {tag}{' '}
+                        <span className="font-clock text-[#F3EFE8]">
+                          {count}
+                        </span>
                       </span>
                     ))}
                   </div>
                 </div>
               )}
 
-              <div className="pt-3 mt-2 border-t border-white/[0.06] flex items-center justify-between text-xs text-[#b3b3b3]">
+              <div className="pt-3 mt-2 border-t border-[rgba(244,238,228,0.06)] flex items-center justify-between text-xs text-[#A9A297]">
                 <span>Total check-ins</span>
-                <span className="font-bold text-white tabular-nums">
+                <span className="font-clock text-[#F3EFE8]">
                   {totals?.interruptionsTotal ?? 0}
                 </span>
               </div>

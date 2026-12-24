@@ -7,9 +7,9 @@ interface BouncingDistractionPanelProps {
   onSnooze: () => void;
 }
 
-const ACCENT_COLORS = ['#1ED760', '#F59E0B', '#EF4444', '#38BDF8'] as const;
-const CARD_WIDTH_FALLBACK = 250;
-const CARD_HEIGHT_FALLBACK = 136;
+const ACCENT_COLORS = ['#E26D43', '#D6A14A', '#6BA882', '#6D9EB8'] as const;
+const CARD_WIDTH_FALLBACK = 268;
+const CARD_HEIGHT_FALLBACK = 132;
 
 function formatDigitalClock(ms: number): string {
   const safeMs = Math.max(0, Math.floor(ms));
@@ -29,16 +29,8 @@ function formatShortReturnLabel(tab: {
   title?: string;
 }): string {
   const raw = tab.title?.trim() || tab.domain;
-  if (raw.length <= 22) return raw;
-  return `${raw.slice(0, 21).trimEnd()}…`;
-}
-
-function hexToRgba(hex: string, alpha: number): string {
-  const clean = hex.replace('#', '');
-  const r = Number.parseInt(clean.slice(0, 2), 16);
-  const g = Number.parseInt(clean.slice(2, 4), 16);
-  const b = Number.parseInt(clean.slice(4, 6), 16);
-  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+  if (raw.length <= 20) return raw;
+  return `${raw.slice(0, 19).trimEnd()}…`;
 }
 
 export function BouncingDistractionPanel({
@@ -193,7 +185,7 @@ export function BouncingDistractionPanel({
     return null;
   }
 
-  const accentColor = ACCENT_COLORS[accentIndex] ?? '#1ED760';
+  const accentColor = ACCENT_COLORS[accentIndex] ?? '#E26D43';
   const totalTodayMs = Math.max(0, timerState.todayMs + tickOffsetMs);
   const leaveLabel = timerState.returnTab
     ? `Back to ${formatShortReturnLabel(timerState.returnTab)}`
@@ -203,10 +195,7 @@ export function BouncingDistractionPanel({
     <div
       ref={cardRef}
       className={`offset-bouncer-card${hovered ? ' offset-bouncer-card--paused' : ''}`}
-      style={{
-        borderColor: hexToRgba(accentColor, 0.72),
-        boxShadow: `0 16px 40px rgba(0, 0, 0, 0.65), 0 0 22px ${hexToRgba(accentColor, 0.28)}`,
-      }}
+      style={{ borderLeftColor: accentColor }}
       role="status"
       aria-label={`Distraction alert for ${timerState.domain}`}
       onMouseEnter={() => {
@@ -224,16 +213,17 @@ export function BouncingDistractionPanel({
             className="offset-bouncer-dot"
             style={{ background: accentColor }}
           />
-          Balanced · Distraction Alert
+          Balanced · Check-in
+        </span>
+        <span className="offset-bouncer-clock">
+          {formatDigitalClock(totalTodayMs)}
         </span>
       </div>
 
       <div className="offset-bouncer-body">
+        <p className="offset-bouncer-prompt">Still meaning to be here?</p>
         <span className="offset-bouncer-domain" title={timerState.domain}>
           {timerState.domain}
-        </span>
-        <span className="offset-bouncer-clock" style={{ color: accentColor }}>
-          {formatDigitalClock(totalTodayMs)}
         </span>
       </div>
 

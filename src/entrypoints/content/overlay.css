@@ -1,15 +1,16 @@
-/* Isolated Shadow DOM styles for Offset interruption overlay.
- * Deliberately uses explicit px units (no rem, no Tailwind v4 @property)
- * so host pages with custom html font-size or Tailwind v3 never break sizing.
+/* Isolated Shadow DOM styles for Offset interruption overlay & HUD.
+ * Uses explicit px units (no rem, no Tailwind v4 @property) so host pages
+ * with custom html font-size or Tailwind v3 never break sizing.
+ * Warm Obsidian & Paper-Ink palette (Braun / Teenage Engineering / Things 3).
  */
 
 :host {
   all: initial;
   display: block;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", system-ui, sans-serif;
   font-size: 14px;
   line-height: 1.45;
-  color: #ffffff;
+  color: #f3efe8;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
@@ -21,7 +22,7 @@
 @keyframes offset-slide-up {
   from {
     opacity: 0;
-    transform: translateY(16px) scale(0.98);
+    transform: translateY(14px) scale(0.985);
   }
   to {
     opacity: 1;
@@ -41,12 +42,26 @@
 @keyframes offset-modal-in {
   from {
     opacity: 0;
-    transform: translateY(12px) scale(0.96);
+    transform: translateY(10px) scale(0.98);
   }
   to {
     opacity: 1;
     transform: translateY(0) scale(1);
   }
+}
+
+/* ---------- Typography Helpers ---------- */
+
+.offset-serif {
+  font-family: "Newsreader", "Iowan Old Style", "Palatino Linotype", Georgia, serif;
+  font-weight: 400;
+  letter-spacing: -0.02em;
+}
+
+.offset-mono {
+  font-family: "JetBrains Mono", "Cascadia Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum";
 }
 
 /* ---------- Root Containers ---------- */
@@ -56,10 +71,10 @@
   right: 24px;
   bottom: 24px;
   z-index: 2147483647;
-  width: 348px;
+  width: 356px;
   max-width: calc(100vw - 32px);
   pointer-events: auto;
-  animation: offset-slide-up 240ms cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
+  animation: offset-slide-up 220ms cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
 }
 
 .offset-backdrop {
@@ -71,22 +86,23 @@
   justify-content: center;
   padding: 24px;
   pointer-events: auto;
-  animation: offset-fade-in 200ms ease-out forwards;
+  animation: offset-fade-in 180ms ease-out forwards;
 }
 
 .offset-backdrop--modal {
-  background: rgba(8, 8, 8, 0.68);
+  background: rgba(14, 13, 12, 0.78);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
 }
 
 .offset-backdrop--veil {
-  background: radial-gradient(
-      circle at 50% 18%,
-      rgba(30, 215, 96, 0.14),
-      rgba(12, 12, 12, 0.92) 55%
-    ),
-    rgba(12, 12, 12, 0.92);
+  background: rgba(14, 13, 12, 0.84);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+}
+
+.offset-backdrop--focus {
+  background: rgba(14, 13, 12, 0.86);
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
 }
@@ -96,26 +112,27 @@
 .offset-card {
   position: relative;
   overflow: hidden;
-  border-radius: 16px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  background: #181818;
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65), 0 1px 0 rgba(255, 255, 255, 0.06) inset;
-  color: #ffffff;
+  border-radius: 12px;
+  border: 1px solid rgba(244, 238, 228, 0.08);
+  background: #1c1a18;
+  box-shadow: 0 24px 56px rgba(0, 0, 0, 0.56), inset 0 1px 0 rgba(255, 248, 238, 0.06);
+  color: #f3efe8;
 }
 
 .offset-card--floating {
+  border-radius: 10px;
   padding: 18px 20px;
-  background: rgba(24, 24, 24, 0.96);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
+  background: rgba(28, 26, 24, 0.97);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 248, 238, 0.06);
 }
 
 .offset-card--modal {
   width: 440px;
   max-width: 100%;
   padding: 28px;
-  background: #1e1e1e;
-  animation: offset-modal-in 240ms cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
+  background: #1c1a18;
+  border-radius: 12px;
+  animation: offset-modal-in 220ms cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
 }
 
 .offset-veil-inner {
@@ -123,19 +140,7 @@
   max-width: 100%;
   text-align: center;
   padding: 36px 28px;
-  animation: offset-modal-in 260ms cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
-}
-
-.offset-glow {
-  position: absolute;
-  top: -60px;
-  right: -60px;
-  width: 180px;
-  height: 180px;
-  border-radius: 9999px;
-  opacity: 0.14;
-  filter: blur(42px);
-  pointer-events: none;
+  animation: offset-modal-in 240ms cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
 }
 
 /* ---------- Header & Meta ---------- */
@@ -145,7 +150,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 14px;
+  margin-bottom: 16px;
 }
 
 .offset-brand-left {
@@ -157,42 +162,55 @@
 .offset-logo-mark {
   width: 18px;
   height: 18px;
-  border-radius: 9999px;
-  border: 2.5px solid #1ed760;
+  border-radius: 5px;
+  border: 1px solid rgba(244, 238, 228, 0.14);
+  background: #141311;
   position: relative;
   flex-shrink: 0;
+}
+
+.offset-logo-mark::before {
+  content: "";
+  position: absolute;
+  width: 9px;
+  height: 9px;
+  border-radius: 9999px;
+  border: 1.5px solid #f3efe8;
+  top: 50%;
+  left: 46%;
+  transform: translate(-50%, -50%);
 }
 
 .offset-logo-mark::after {
   content: "";
   position: absolute;
-  width: 5px;
-  height: 5px;
+  width: 4px;
+  height: 4px;
   border-radius: 9999px;
-  background: #ffffff;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
+  background: #e26d43;
+  top: 4px;
+  right: 3px;
 }
 
 .offset-brand-name {
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: #b3b3b3;
+  color: #a9a297;
 }
 
 .offset-badge {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 3px 10px;
-  border-radius: 9999px;
+  padding: 3px 8px;
+  border-radius: 6px;
   font-size: 11px;
-  font-weight: 600;
-  background: rgba(255, 255, 255, 0.08);
-  color: #e5e5e5;
+  font-weight: 500;
+  background: rgba(244, 238, 228, 0.05);
+  border: 1px solid rgba(244, 238, 228, 0.08);
+  color: #a9a297;
   white-space: nowrap;
 }
 
@@ -200,57 +218,66 @@
   width: 6px;
   height: 6px;
   border-radius: 9999px;
+  flex-shrink: 0;
 }
 
 /* ---------- Typography ---------- */
 
 .offset-title-sm {
-  margin: 0 0 4px 0;
+  margin: 0 0 6px 0;
   font-size: 16px;
-  font-weight: 700;
-  letter-spacing: -0.02em;
-  color: #ffffff;
+  font-weight: 500;
+  letter-spacing: -0.015em;
+  line-height: 1.3;
+  color: #f3efe8;
 }
 
 .offset-title-md {
   margin: 0 0 8px 0;
-  font-size: 24px;
-  font-weight: 700;
-  letter-spacing: -0.03em;
-  line-height: 1.2;
-  color: #ffffff;
+  font-family: "Newsreader", "Iowan Old Style", "Palatino Linotype", Georgia, serif;
+  font-size: 28px;
+  font-weight: 400;
+  letter-spacing: -0.02em;
+  line-height: 1.18;
+  color: #f3efe8;
 }
 
 .offset-title-lg {
   margin: 0 0 12px 0;
-  font-size: 32px;
-  font-weight: 800;
-  letter-spacing: -0.035em;
-  line-height: 1.15;
-  color: #ffffff;
+  font-family: "Newsreader", "Iowan Old Style", "Palatino Linotype", Georgia, serif;
+  font-size: 36px;
+  font-weight: 400;
+  letter-spacing: -0.02em;
+  line-height: 1.14;
+  color: #f3efe8;
 }
 
 .offset-subtitle {
   margin: 0 0 16px 0;
   font-size: 13px;
-  color: #b3b3b3;
-  line-height: 1.5;
+  color: #a9a297;
+  line-height: 1.55;
 }
 
 .offset-subtitle--center {
-  font-size: 15px;
+  font-size: 14px;
   margin-bottom: 24px;
-}
-
-.offset-mono {
-  font-variant-numeric: tabular-nums;
-  font-feature-settings: "tnum";
+  max-width: 400px;
+  margin-left: auto;
+  margin-right: auto;
 }
 
 .offset-domain-pill {
-  display: inline-block;
-  color: #1ed760;
-  font-weight: 700;
+  color: #f3efe8;
+  font-weight: 500;
+}
+
+.offset-domain-pill--sage {
+  color: #6ba882;
+}
+
+.offset-domain-pill--focus {
+  color: #e26d43;
 }
 
 .offset-pattern {
@@ -258,10 +285,12 @@
   margin-left: 6px;
   padding: 1px 6px;
   border-radius: 4px;
-  background: rgba(255, 255, 255, 0.08);
-  font-size: 11px;
+  background: rgba(244, 238, 228, 0.06);
+  border: 1px solid rgba(244, 238, 228, 0.08);
+  font-family: "JetBrains Mono", "Cascadia Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 10px;
   font-weight: 500;
-  color: #b3b3b3;
+  color: #a9a297;
 }
 
 /* ---------- Stats Row (Modal) ---------- */
@@ -275,24 +304,26 @@
 
 .offset-stat-box {
   padding: 12px 14px;
-  border-radius: 10px;
-  background: #242424;
-  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 8px;
+  background: #141311;
+  border: 1px solid rgba(244, 238, 228, 0.08);
+  box-shadow: inset 0 1px 0 rgba(255, 248, 238, 0.04);
 }
 
 .offset-stat-label {
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 600;
   text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: #727272;
+  letter-spacing: 0.06em;
+  color: #716b62;
   margin-bottom: 4px;
 }
 
 .offset-stat-value {
+  font-family: "JetBrains Mono", "Cascadia Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
   font-size: 18px;
-  font-weight: 700;
-  color: #ffffff;
+  font-weight: 500;
+  color: #f3efe8;
   font-variant-numeric: tabular-nums;
 }
 
@@ -304,7 +335,7 @@
 
 .offset-intent-label {
   font-size: 12px;
-  color: #b3b3b3;
+  color: #a9a297;
   margin-bottom: 8px;
   font-weight: 500;
 }
@@ -312,31 +343,33 @@
 .offset-intent-pills {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 6px;
 }
 
 .offset-chip {
   appearance: none;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: #242424;
-  color: #d4d4d4;
-  padding: 6px 12px;
-  border-radius: 9999px;
+  border: 1px solid rgba(244, 238, 228, 0.08);
+  background: #25221f;
+  color: #a9a297;
+  padding: 6px 11px;
+  border-radius: 6px;
+  font-family: inherit;
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
-  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
 }
 
 .offset-chip:hover {
-  background: #2a2a2a;
-  color: #ffffff;
+  background: #2e2a26;
+  border-color: rgba(244, 238, 228, 0.16);
+  color: #f3efe8;
 }
 
 .offset-chip--selected {
-  background: rgba(30, 215, 96, 0.16);
-  border-color: #1ed760;
-  color: #1ed760;
+  background: rgba(107, 168, 130, 0.14);
+  border-color: rgba(107, 168, 130, 0.48);
+  color: #f3efe8;
 }
 
 /* ---------- Buttons ---------- */
@@ -351,79 +384,91 @@
 .offset-actions-stack {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 
 .offset-actions-center {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
+  width: 100%;
   max-width: 320px;
   margin: 0 auto;
 }
 
 .offset-btn {
   appearance: none;
-  border: none;
-  border-radius: 9999px;
+  border: 1px solid transparent;
+  border-radius: 8px;
   font-family: inherit;
   font-size: 13px;
-  font-weight: 700;
+  font-weight: 600;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  padding: 10px 18px;
-  transition: transform 120ms ease, background-color 150ms ease, opacity 150ms ease;
+  padding: 10px 16px;
+  transition: transform 100ms ease, background-color 140ms ease, border-color 140ms ease, opacity 140ms ease;
   text-decoration: none;
   white-space: nowrap;
 }
 
 .offset-btn:active:not(:disabled) {
-  transform: scale(0.98);
+  transform: scale(0.985);
 }
 
 .offset-btn:focus-visible,
 .offset-chip:focus-visible,
 .offset-link-btn:focus-visible {
-  outline: 2px solid #1ed760;
+  outline: 2px solid #f3efe8;
   outline-offset: 2px;
 }
 
 .offset-btn:disabled {
   cursor: not-allowed;
-  opacity: 0.65;
+  opacity: 0.62;
 }
 
 .offset-btn--primary {
-  background: #1ed760;
-  color: #000000;
+  background: #f3efe8;
+  color: #141311;
 }
 
 .offset-btn--primary:hover:not(:disabled) {
-  background: #1fdf64;
+  background: #e6e0d5;
 }
 
 .offset-btn--secondary {
-  background: #2a2a2a;
-  color: #ffffff;
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: #25221f;
+  color: #f3efe8;
+  border-color: rgba(244, 238, 228, 0.1);
+  box-shadow: inset 0 1px 0 rgba(255, 248, 238, 0.05);
 }
 
 .offset-btn--secondary:hover:not(:disabled) {
-  background: #363636;
+  background: #2e2a26;
+  border-color: rgba(244, 238, 228, 0.16);
+}
+
+.offset-btn--focus {
+  background: #f3efe8;
+  color: #141311;
+}
+
+.offset-btn--focus:hover:not(:disabled) {
+  background: #e6e0d5;
 }
 
 .offset-btn--full {
   width: 100%;
-  padding: 12px 22px;
-  font-size: 14px;
+  padding: 11px 20px;
+  font-size: 13px;
 }
 
 .offset-btn--sm {
-  padding: 8px 14px;
+  padding: 7px 12px;
   font-size: 12px;
 }
 
@@ -431,7 +476,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-top: 12px;
+  margin-top: 14px;
   gap: 12px;
 }
 
@@ -439,17 +484,17 @@
   appearance: none;
   background: transparent;
   border: none;
-  color: #b3b3b3;
+  color: #a9a297;
   font-family: inherit;
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
   padding: 4px 0;
-  transition: color 150ms ease, opacity 150ms ease;
+  transition: color 140ms ease, opacity 140ms ease;
 }
 
 .offset-link-btn:hover:not(:disabled) {
-  color: #ffffff;
+  color: #f3efe8;
 }
 
 .offset-link-btn:disabled {
@@ -457,166 +502,165 @@
   cursor: not-allowed;
 }
 
-/* ---------- Breathing Countdown Ring ---------- */
-
-.offset-ring {
-  width: 18px;
-  height: 18px;
-  transform: rotate(-90deg);
-  flex-shrink: 0;
+.offset-link-btn--confirm {
+  color: #6ba882;
+  font-weight: 600;
 }
 
-.offset-ring-track {
-  fill: none;
-  stroke: rgba(255, 255, 255, 0.18);
-  stroke-width: 2.5;
+.offset-link-btn--confirm:hover:not(:disabled) {
+  color: #7bba93;
 }
 
-.offset-ring-fill {
-  fill: none;
-  stroke: #1ed760;
-  stroke-width: 2.5;
-  stroke-linecap: round;
-  transition: stroke-dashoffset 100ms linear;
+.offset-link-btn--subtle {
+  color: #716b62;
+  font-size: 12px;
+  margin-top: 4px;
 }
+
+.offset-link-btn--subtle:hover:not(:disabled) {
+  color: #a9a297;
+}
+
+/* ---------- Calm Horizontal Breathing Progress Line ---------- */
+
+.offset-breath-wrap {
+  width: 100%;
+  margin-top: 2px;
+}
+
+.offset-breath-wrap--veil {
+  max-width: 240px;
+  margin: 2px auto 0;
+}
+
+.offset-breath-track {
+  width: 100%;
+  height: 2px;
+  border-radius: 2px;
+  background: rgba(244, 238, 228, 0.12);
+  overflow: hidden;
+}
+
+.offset-breath-fill {
+  height: 100%;
+  border-radius: 2px;
+  background: #f3efe8;
+  transition: width 80ms linear;
+}
+
+/* ---------- Veil Emblem ---------- */
 
 .offset-veil-emblem {
-  width: 64px;
-  height: 64px;
-  margin: 0 auto 22px auto;
-  border-radius: 9999px;
-  border: 3px solid rgba(30, 215, 96, 0.4);
-  background: rgba(30, 215, 96, 0.08);
+  width: 48px;
+  height: 48px;
+  margin: 0 auto 20px auto;
+  border-radius: 12px;
+  border: 1px solid rgba(244, 238, 228, 0.1);
+  background: #1c1a18;
+  box-shadow: inset 0 1px 0 rgba(255, 248, 238, 0.06);
   display: flex;
   align-items: center;
   justify-content: center;
 }
 
 .offset-veil-dot {
-  width: 18px;
-  height: 18px;
+  width: 10px;
+  height: 10px;
   border-radius: 9999px;
-  background: #1ed760;
+  background: #6ba882;
+}
+
+.offset-veil-emblem--focus {
+  border-color: rgba(226, 109, 67, 0.34);
+  background: rgba(226, 109, 67, 0.1);
 }
 
 /* ---------- Focus Anchor Pill ---------- */
 
 .offset-anchor-pill {
-  margin: 0 0 14px;
+  margin: 0 0 16px;
   padding: 10px 14px;
-  border-radius: 12px;
-  background: rgba(30, 215, 96, 0.1);
-  border: 1px solid rgba(30, 215, 96, 0.3);
+  border-radius: 8px;
+  background: rgba(107, 168, 130, 0.1);
+  border: 1px solid rgba(107, 168, 130, 0.28);
   font-size: 13px;
-  line-height: 1.4;
-  color: #ffffff;
+  line-height: 1.45;
+  color: #f3efe8;
 }
 
 .offset-anchor-pill--veil {
   max-width: 400px;
-  margin: 0 auto 20px;
+  margin: 0 auto 22px;
   text-align: center;
 }
 
 .offset-anchor-pill--focus {
-  background: rgba(99, 102, 241, 0.12);
-  border-color: rgba(99, 102, 241, 0.38);
+  background: rgba(226, 109, 67, 0.1);
+  border-color: rgba(226, 109, 67, 0.32);
 }
 
 .offset-anchor-label {
-  color: #1ed760;
-  font-weight: 700;
-}
-
-.offset-anchor-label--focus {
-  color: #818cf8;
-}
-
-.offset-anchor-text {
+  color: #6ba882;
   font-weight: 600;
 }
 
-/* ---------- Focus Hard-Block View ---------- */
-
-.offset-backdrop--focus {
-  background: radial-gradient(
-      circle at 50% 18%,
-      rgba(99, 102, 241, 0.2),
-      rgba(10, 10, 14, 0.94) 55%
-    ),
-    rgba(10, 10, 14, 0.94);
+.offset-anchor-label--focus {
+  color: #e26d43;
 }
 
-.offset-veil-emblem--focus {
-  border-color: rgba(99, 102, 241, 0.45);
-  background: rgba(99, 102, 241, 0.12);
+.offset-anchor-text {
+  font-weight: 500;
+  color: #f3efe8;
 }
 
-.offset-domain-pill--focus {
-  color: #a5b4fc;
-}
-
-.offset-btn--focus {
-  background: #6366f1;
-  color: #ffffff;
-}
-
-.offset-btn--focus:hover:not(:disabled) {
-  background: #7577f5;
-}
-
-.offset-link-btn--subtle {
-  color: #9ca3af;
-  font-size: 12px;
-  margin-top: 2px;
-}
+/* ---------- Focus Hard-Block Chip ---------- */
 
 .offset-focus-block-chip {
   display: inline-flex;
   align-items: center;
   gap: 8px;
   margin: 0 auto 18px;
-  padding: 6px 14px;
-  border-radius: 9999px;
-  background: rgba(99, 102, 241, 0.14);
-  border: 1px solid rgba(99, 102, 241, 0.36);
+  padding: 5px 12px;
+  border-radius: 6px;
+  background: rgba(226, 109, 67, 0.12);
+  border: 1px solid rgba(226, 109, 67, 0.3);
   font-size: 12px;
-  font-weight: 600;
-  color: #c7d2fe;
+  font-weight: 500;
+  color: #f3efe8;
 }
 
 .offset-focus-block-dot {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 9999px;
-  background: #6366f1;
+  background: #e26d43;
   flex-shrink: 0;
 }
 
 .offset-focus-block-time {
-  color: #ffffff;
-  font-weight: 700;
+  color: #f3efe8;
+  font-weight: 500;
 }
 
 /* ---------- Previous Intent Echo (Modal) ---------- */
 
 .offset-intent-echo {
-  margin: 0 0 14px;
+  margin: 0 0 16px;
   padding: 9px 12px;
-  border-radius: 10px;
-  background: rgba(245, 158, 11, 0.1);
-  border: 1px solid rgba(245, 158, 11, 0.28);
+  border-radius: 8px;
+  background: rgba(214, 161, 74, 0.1);
+  border: 1px solid rgba(214, 161, 74, 0.28);
   font-size: 12px;
-  line-height: 1.4;
-  color: #fde68a;
+  line-height: 1.45;
+  color: #e8cfa0;
 }
 
 .offset-intent-echo strong {
-  color: #fef3c7;
-  font-weight: 700;
+  color: #f3efe8;
+  font-weight: 600;
 }
 
-/* ---------- Floating Digital Timer HUD ---------- */
+/* ---------- Floating Digital Timer HUD (Matte Desk Instrument) ---------- */
 
 .offset-hud-layer {
   position: fixed;
@@ -629,56 +673,55 @@
   position: fixed;
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  height: 36px;
-  padding: 0 8px 0 6px;
-  border-radius: 9999px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  background: rgba(16, 16, 18, 0.86);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45), 0 1px 0 rgba(255, 255, 255, 0.08) inset;
-  color: #f4f4f5;
+  gap: 6px;
+  height: 34px;
+  padding: 0 6px 0 5px;
+  border-radius: 9px;
+  border: 1px solid rgba(244, 238, 228, 0.12);
+  background: #181614;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 248, 238, 0.06);
+  color: #f3efe8;
   font-size: 12px;
   line-height: 1;
   pointer-events: auto;
   user-select: none;
   -webkit-user-select: none;
   max-width: calc(100vw - 16px);
-  transition: border-color 150ms ease, background-color 150ms ease, box-shadow 150ms ease;
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
 }
 
 .offset-hud-pill:hover {
-  background: rgba(20, 20, 24, 0.94);
-  border-color: rgba(255, 255, 255, 0.2);
+  background: #1e1c19;
+  border-color: rgba(244, 238, 228, 0.2);
 }
 
 .offset-hud-pill--dragging {
   cursor: grabbing;
-  border-color: rgba(30, 215, 96, 0.5);
-  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(30, 215, 96, 0.22);
+  border-color: rgba(243, 239, 232, 0.34);
+  box-shadow: 0 16px 34px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(255, 248, 238, 0.09);
 }
 
 .offset-hud-drag {
   appearance: none;
   border: none;
   background: transparent;
-  color: #71717a;
-  width: 18px;
-  height: 26px;
+  color: #716b62;
+  width: 14px;
+  height: 24px;
   padding: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: grab;
-  border-radius: 6px;
+  border-radius: 5px;
   flex-shrink: 0;
   touch-action: none;
+  transition: color 140ms ease, background-color 140ms ease;
 }
 
 .offset-hud-drag:hover {
-  color: #d4d4d8;
-  background: rgba(255, 255, 255, 0.07);
+  color: #f3efe8;
+  background: rgba(244, 238, 228, 0.06);
 }
 
 .offset-hud-drag:active {
@@ -686,8 +729,8 @@
 }
 
 .offset-hud-dot {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 9999px;
   flex-shrink: 0;
 }
@@ -698,52 +741,54 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 11px;
-  font-weight: 600;
-  color: #d4d4d8;
+  font-weight: 500;
+  color: #a9a297;
 }
 
 .offset-hud-clock-btn {
   appearance: none;
-  border: none;
-  background: rgba(255, 255, 255, 0.06);
-  color: #ffffff;
-  height: 24px;
-  padding: 0 7px 0 8px;
-  border-radius: 9999px;
+  border: 1px solid rgba(244, 238, 228, 0.06);
+  background: #11100f;
+  color: #f3efe8;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 6px;
   display: inline-flex;
   align-items: center;
   gap: 5px;
   cursor: pointer;
   font-family: inherit;
-  transition: background-color 140ms ease;
+  transition: background-color 140ms ease, border-color 140ms ease;
 }
 
 .offset-hud-clock-btn:hover {
-  background: rgba(255, 255, 255, 0.12);
+  background: #25221f;
+  border-color: rgba(244, 238, 228, 0.14);
 }
 
 .offset-hud-clock {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: "JetBrains Mono", "Cascadia Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
   font-size: 12px;
-  font-weight: 700;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
   font-feature-settings: "tnum";
-  letter-spacing: 0.01em;
-  color: #ffffff;
+  letter-spacing: 0.02em;
+  color: #f3efe8;
 }
 
 .offset-hud-week {
+  font-family: "JetBrains Mono", "Cascadia Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
   font-size: 10px;
-  font-weight: 600;
-  color: #a1a1aa;
+  font-weight: 500;
+  color: #716b62;
   padding-left: 5px;
-  border-left: 1px solid rgba(255, 255, 255, 0.14);
+  border-left: 1px solid rgba(244, 238, 228, 0.1);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
 .offset-hud-chevron {
-  color: #71717a;
+  color: #716b62;
   flex-shrink: 0;
   transition: transform 140ms ease;
 }
@@ -756,28 +801,35 @@
   appearance: none;
   border: none;
   background: transparent;
-  color: #a1a1aa;
-  width: 24px;
-  height: 24px;
+  color: #716b62;
+  width: 22px;
+  height: 22px;
   padding: 0;
-  border-radius: 9999px;
+  border-radius: 6px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
   flex-shrink: 0;
-  transition: color 140ms ease, background-color 140ms ease;
+  opacity: 0.55;
+  transition: color 140ms ease, background-color 140ms ease, opacity 140ms ease;
+}
+
+.offset-hud-pill:hover .offset-hud-btn {
+  opacity: 1;
+  color: #a9a297;
 }
 
 .offset-hud-btn:hover {
-  color: #ffffff;
-  background: rgba(255, 255, 255, 0.1);
+  color: #f3efe8 !important;
+  background: rgba(244, 238, 228, 0.08);
+  opacity: 1;
 }
 
 .offset-hud-drag:focus-visible,
 .offset-hud-clock-btn:focus-visible,
 .offset-hud-btn:focus-visible {
-  outline: 2px solid #1ed760;
+  outline: 2px solid #f3efe8;
   outline-offset: 1px;
 }
 
@@ -787,30 +839,32 @@
   position: fixed;
   top: 0;
   left: 0;
-  width: 250px;
-  padding: 12px 14px;
-  border-radius: 14px;
-  border: 1.5px solid rgba(30, 215, 96, 0.72);
-  background: rgba(18, 18, 20, 0.92);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  color: #ffffff;
+  width: 268px;
+  padding: 13px 14px 13px 15px;
+  border-radius: 10px;
+  border: 1px solid rgba(244, 238, 228, 0.1);
+  border-left-width: 3px;
+  background: #1c1a18;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 248, 238, 0.06);
+  color: #f3efe8;
   pointer-events: auto;
   will-change: transform;
   user-select: none;
   -webkit-user-select: none;
-  transition: border-color 180ms ease, box-shadow 180ms ease;
+  transition: border-color 160ms ease, background-color 160ms ease;
 }
 
 .offset-bouncer-card--paused {
-  background: rgba(22, 22, 26, 0.96);
+  background: #211f1c;
+  border-color: rgba(244, 238, 228, 0.16);
 }
 
 .offset-bouncer-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 8px;
+  gap: 8px;
+  margin-bottom: 6px;
 }
 
 .offset-bouncer-badge {
@@ -818,10 +872,10 @@
   align-items: center;
   gap: 6px;
   font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
+  font-weight: 600;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
-  color: #d4d4d8;
+  color: #a9a297;
 }
 
 .offset-bouncer-dot {
@@ -831,31 +885,39 @@
   flex-shrink: 0;
 }
 
+.offset-bouncer-clock {
+  font-family: "JetBrains Mono", "Cascadia Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum";
+  color: #a9a297;
+  flex-shrink: 0;
+}
+
 .offset-bouncer-body {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 10px;
+  margin-bottom: 11px;
+}
+
+.offset-bouncer-prompt {
+  margin: 0 0 2px 0;
+  font-family: "Newsreader", "Iowan Old Style", "Palatino Linotype", Georgia, serif;
+  font-size: 16px;
+  font-weight: 400;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+  color: #f3efe8;
 }
 
 .offset-bouncer-domain {
-  font-size: 13px;
-  font-weight: 700;
-  color: #ffffff;
+  display: block;
+  font-size: 12px;
+  font-weight: 500;
+  color: #716b62;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;
-}
-
-.offset-bouncer-clock {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 16px;
-  font-weight: 800;
-  font-variant-numeric: tabular-nums;
-  font-feature-settings: "tnum";
-  flex-shrink: 0;
 }
 
 .offset-bouncer-actions {
@@ -884,11 +946,12 @@
   .offset-btn,
   .offset-chip,
   .offset-link-btn,
-  .offset-ring-fill,
+  .offset-breath-fill,
   .offset-hud-pill,
   .offset-hud-clock-btn,
   .offset-hud-chevron,
   .offset-hud-btn,
+  .offset-hud-drag,
   .offset-bouncer-card {
     transition: none;
   }
