@@ -23,6 +23,7 @@ function makeSession(overrides: Partial<UsageSession>): UsageSession {
     modeId: overrides.modeId ?? 'normal',
     ruleId: overrides.ruleId ?? 'rule-youtube',
     subActivity: overrides.subActivity,
+    precedingDomain: overrides.precedingDomain,
     startTime: overrides.startTime ?? 1000,
     endTime: overrides.endTime ?? 61000,
     lastCheckpointAt: overrides.lastCheckpointAt ?? 61000,
@@ -357,5 +358,77 @@ describe('Phase 3 behavioral analytics & Discord voice rollups', () => {
 
     expect(snapshot.weekDelta.prevDistractingMs).toBe(100_000);
     expect(snapshot.weekDelta.distractingDeltaPct).toBe(-25);
+  });
+
+  it('computes escapeTriggers, trueRecoveryRatePct, and longestCleanStreakMs', () => {
+    const now = new Date(2026, 11, 23, 14, 0, 0).getTime();
+    const todayKey = getLocalDateKey(now);
+    const dateKeys = getRecentDateKeys(7, now);
+
+    const snapshot = buildOverviewSnapshot({
+      dateKeys,
+      todayKey,
+      categories: DEFAULT_CATEGORIES,
+      sessions: [
+        makeSession({
+          id: 'w-1',
+          dateKey: todayKey,
+          domain: 'github.com',
+          categoryId: 'work',
+          activeDurationMs: 25 * 60_000,
+          startTime: now - 60 * 60_000,
+        }),
+        makeSession({
+          id: 'd-1',
+          dateKey: todayKey,
+          domain: 'instagram.com',
+          categoryId: 'social',
+          precedingDomain: 'github.com',
+          activeDurationMs: 5 * 60_000,
+          startTime: now - 35 * 60_000,
+        }),
+        // Relapse within 5m of ev-1
+        makeSession({
+          id: 'd-2',
+          dateKey: todayKey,
+          domain: 'reddit.com',
+          categoryId: 'social',
+          precedingDomain: 'github.com',
+          activeDurationMs: 3 * 60_000,
+          startTime: now - 28 * 60_000,
+        }),
+        makeSession({
+          id: 'w-2',
+          dateKey: todayKey,
+          domain: 'tryhackme.com',
+          categoryId: 'work',
+          activeDurationMs: 40 * 60_000,
+          startTime: now - 20 * 60_000,
+        }),
+      ],
+      events: [
+        // Relapsed (d-2 starts 2m after leave)
+        makeEvent({
+          id: 'ev-1',
+          dateKey: todayKey,
+          domain: 'instagram.com',
+          action: 'leave',
+          timestamp: now - 30 * 60_000,
+        }),
+        // True recovery (no distracting session within 15m)
+        makeEvent({
+          id: 'ev-2',
+          dateKey: todayKey,
+          domain: 'reddit.com',
+          action: 'break',
+          timestamp: now - 25 * 60_000,
+        }),
+      ],
+    });
+
+    expect(snapshot.longestCleanStreakMs).toBe(40 * 60_000);
+    expect(snapshot.trueRecoveryRatePct).toBe(50);
+    expect(snapshot.escapeTriggers).toHaveLength(2);
+    expect(snapshot.escapeTriggers[0]?.fromDomain).toBe('github.com');
   });
 });

@@ -7,7 +7,7 @@ export type InterruptionStyle =
   | 'veil'
   | 'notification';
 
-export type OverlayStage = 'floating' | 'modal' | 'veil';
+export type OverlayStage = 'floating' | 'modal' | 'veil' | 'focus_block';
 
 export type InterruptionAction =
   | 'leave'
@@ -36,6 +36,10 @@ export interface WebsiteRule {
   interruptionStyle: InterruptionStyle;
   enabled: boolean;
   trackWhenAudible: boolean;
+  /** Shows a moving DVD-style distraction panel in Balanced state. */
+  balancedBouncer?: boolean;
+  /** Hard-blocks this site while Focus state is active. */
+  blockInFocus?: boolean;
   createdAt: number;
   updatedAt: number;
 }
@@ -88,6 +92,7 @@ export interface UsageSession {
   modeId: string;
   ruleId: string | null;
   subActivity?: string;
+  precedingDomain?: string;
   startTime: number;
   endTime: number | null;
   lastCheckpointAt: number;
@@ -144,8 +149,30 @@ export interface UserSettings {
   activeModeId: string;
   manualModeOverrideUntil: number | null;
   focusAnchor?: string;
+  focusSprintEndsAt?: number | null;
+  timerHudVisible?: boolean;
   globalDistractionPoolEnabled?: boolean;
   globalDistractionLimitSec?: number;
+}
+
+export interface HudPrefs {
+  hidden: boolean;
+  x: number | null;
+  y: number | null;
+}
+
+export interface SiteTimerState {
+  domain: string;
+  todayMs: number;
+  weekMs: number;
+  isTracking: boolean;
+  activeModeId: string;
+  activeModeName: string;
+  focusSprintEndsAt: number | null;
+  showBouncer: boolean;
+  bouncerSnoozedUntil: number | null;
+  returnTab: { tabId: number; domain: string; title?: string } | null;
+  hudPrefs: HudPrefs;
 }
 
 export type TrackingStatus = 'tracking' | 'idle' | 'unfocused' | 'paused';
@@ -190,6 +217,7 @@ export interface ActiveTrackingState {
   pauseUntil: number | null;
   ruleTimers?: Record<string, RuleTimerState>;
   lastProductiveTab?: ProductiveTabRef | null;
+  lastIntentTag?: string;
 }
 
 export interface ResolvedRule {
@@ -234,6 +262,8 @@ export interface ShowInterruptionPayload {
   focusAnchor?: string;
   returnTab?: { tabId: number; domain: string; title?: string } | null;
   triggeredByGlobalPool?: boolean;
+  focusSprintEndsAt?: number | null;
+  previousIntentTag?: string;
 }
 
 export interface InterruptionActionPayload {
@@ -264,4 +294,5 @@ export interface LiveStateResponse {
   categories: Category[];
   modes: FocusMode[];
   todayStats: TodayStats;
+  hudPrefs?: HudPrefs;
 }

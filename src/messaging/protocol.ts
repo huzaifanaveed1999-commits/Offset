@@ -1,8 +1,10 @@
 import type { OverviewSnapshot } from '../core/analytics/rollups';
 import type {
+  HudPrefs,
   InterruptionActionPayload,
   LiveStateResponse,
   ShowInterruptionPayload,
+  SiteTimerState,
   TempException,
   TodayStats,
 } from '../core/types';
@@ -25,6 +27,11 @@ export type BackgroundRequest =
   | { type: 'RULES_UPDATED' }
   | { type: 'SET_FOCUS_ANCHOR'; anchor: string }
   | { type: 'VOICE_STATE_UPDATE'; domain: 'discord.com'; active: boolean }
+  | { type: 'GET_SITE_TIMER'; domain?: string }
+  | { type: 'SET_HUD_PREFS'; prefs: Partial<HudPrefs> }
+  | { type: 'START_FOCUS_SPRINT'; durationMs: number; anchor?: string }
+  | { type: 'END_FOCUS_SPRINT' }
+  | { type: 'SNOOZE_BOUNCER'; domain: string; durationMs: number }
   | ({ type: 'INTERRUPTION_ACTION' } & InterruptionActionPayload);
 
 export type BackgroundResponseMap = {
@@ -39,12 +46,18 @@ export type BackgroundResponseMap = {
   RULES_UPDATED: { ok: true };
   SET_FOCUS_ANCHOR: { ok: true; anchor: string };
   VOICE_STATE_UPDATE: { ok: true };
+  GET_SITE_TIMER: SiteTimerState | null;
+  SET_HUD_PREFS: { ok: true; prefs: HudPrefs };
+  START_FOCUS_SPRINT: { ok: true; endsAt: number };
+  END_FOCUS_SPRINT: { ok: true };
+  SNOOZE_BOUNCER: { ok: true; until: number };
   INTERRUPTION_ACTION: { ok: boolean };
 };
 
 export type ContentMessage =
   | { type: 'SHOW_INTERRUPTION'; payload: ShowInterruptionPayload }
-  | { type: 'CLOSE_INTERRUPTION'; interruptionId: string };
+  | { type: 'CLOSE_INTERRUPTION'; interruptionId: string }
+  | { type: 'TIMER_STATE_SYNC'; payload: SiteTimerState };
 
 export async function sendToBackground<K extends BackgroundRequest['type']>(
   message: Extract<BackgroundRequest, { type: K }>

@@ -15,9 +15,32 @@ interface InterruptionOverlayProps {
       returnToProductiveTab?: boolean;
     }
   ) => void;
+  onEndFocus?: () => void;
 }
 
-const INTENT_OPTIONS = ['Quick lookup', 'Learning', 'Taking a break'] as const;
+const MODAL_INTENT_OPTIONS = [
+  { label: 'Quick lookup (+3m)', tag: 'Quick lookup', durationSec: 180 },
+  { label: 'Short break (+5m)', tag: 'Short break', durationSec: 300 },
+  { label: 'Finish thread (+10m)', tag: 'Finish thread', durationSec: 600 },
+] as const;
+
+function formatReturnLabel(tab: { domain: string; title?: string }): string {
+  const raw = tab.title?.trim() || tab.domain;
+  if (raw.length <= 28) return raw;
+  return `${raw.slice(0, 27).trimEnd()}…`;
+}
+
+function formatSprintCountdown(ms: number): string {
+  const safeMs = Math.max(0, Math.ceil(ms));
+  const totalSeconds = Math.floor(safeMs / 1000);
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  if (hours > 0) {
+    return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+  }
+  return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+}
 
 function BreathingRing({ progress }: { progress: number }) {
   const radius = 7;
@@ -41,14 +64,19 @@ function BreathingRing({ progress }: { progress: number }) {
 export function InterruptionOverlay({
   payload,
   onAction,
+  onEndFocus,
 }: InterruptionOverlayProps) {
   const leaveBtnRef = useRef<HTMLButtonElement | null>(null);
   const [selectedIntent, setSelectedIntent] = useState<string | undefined>(
     undefined
   );
+  const [selectedDurationSec, setSelectedDurationSec] = useState<
+    number | undefined
+  >(undefined);
   const [stage1ConfirmLeftSec, setStage1ConfirmLeftSec] = useState<number | null>(
     null
   );
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
     if (stage1ConfirmLeftSec === null || stage1ConfirmLeftSec <= 0) return;
@@ -57,6 +85,15 @@ export function InterruptionOverlay({
     }, 1000);
     return () => window.clearTimeout(t);
   }, [stage1ConfirmLeftSec]);
+
+  useEffect(() => {
+    if (payload.stage !== 'focus_block' || !payload.focusSprintEndsAt) return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [payload.stage, payload.focusSprintEndsAt]);
 
   // Breathing delay gates the Continue action on Stage 2 (modal) and the
   // Intentional override on Stage 3 (veil) to interrupt autopilot clicks.
@@ -95,8 +132,119 @@ export function InterruptionOverlay({
   const elapsedLabel = formatHumanDuration(payload.elapsedMs);
   const limitLabel = formatHumanDuration(payload.limitMs);
   const snoozeMinutes = Math.max(1, Math.round(payload.snoozeDurationSec / 60));
+  const continueMinutes = selectedDurationSec
+    ? Math.max(1, Math.round(selectedDurationSec / 60))
+    : snoozeMinutes;
   const checkInNumber = payload.snoozeCount + 1;
   const maxCheckIns = Math.max(checkInNumber, payload.maxSnoozes + 1);
+  const returnLabel = payload.returnTab
+    ? formatReturnLabel(payload.returnTab)
+    : null;
+
+  if (payload.stage === 'focus_block') {
+    const sprintRemainingMs = payload.focusSprintEndsAt
+      ? Math.max(0, payload.focusSprintEndsAt - nowMs)
+      : null;
+
+    const handleEndFocus = () => {
+      if (onEndFocus) {
+        onEndFocus();
+        return;
+      }
+      void chrome.runtime.sendMessage({ type: 'END_FOCUS_SPRINT' });
+    };
+
+    return (
+      <div
+        className="offset-backdrop offset-backdrop--veil offset-backdrop--focus"
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Offset focus block for ${payload.domain}`}
+      >
+        <div className="offset-veil-inner">
+          <div
+            className="offset-veil-emblem offset-veil-emblem--focus"
+            aria-hidden="true"
+          >
+            <svg
+              width="28"
+              height="28"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="#6366F1"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+              <rect x="9" y="11" width="6" height="5" rx="1" />
+              <path d="M10 11V9a2 2 0 1 1 4 0v2" />
+            </svg>
+          </div>
+
+          <h2 className="offset-title-lg">Blocked during Focus Mode</h2>
+          <p className="offset-subtitle offset-subtitle--center">
+            <span className="offset-domain-pill offset-domain-pill--focus">
+              {payload.domain}
+            </span>{' '}
+            is paused while you protect your focus.
+          </p>
+
+          {sprintRemainingMs !== null && (
+            <div className="offset-focus-block-chip">
+              <span className="offset-focus-block-dot" aria-hidden="true" />
+              <span>Focus Sprint</span>
+              <span className="offset-mono offset-focus-block-time">
+                {sprintRemainingMs > 0
+                  ? `${formatSprintCountdown(sprintRemainingMs)} left`
+                  : 'ending…'}
+              </span>
+            </div>
+          )}
+
+          {payload.focusAnchor && (
+            <div className="offset-anchor-pill offset-anchor-pill--veil offset-anchor-pill--focus">
+              <span className="offset-anchor-label offset-anchor-label--focus">
+                Return to:
+              </span>{' '}
+              <span className="offset-anchor-text">{payload.focusAnchor}</span>
+            </div>
+          )}
+
+          <div className="offset-actions-center">
+            {payload.returnTab && returnLabel ? (
+              <button
+                ref={leaveBtnRef}
+                type="button"
+                className="offset-btn offset-btn--focus offset-btn--full"
+                onClick={() =>
+                  onAction('leave', { returnToProductiveTab: true })
+                }
+              >
+                Return to {returnLabel}
+              </button>
+            ) : (
+              <button
+                ref={leaveBtnRef}
+                type="button"
+                className="offset-btn offset-btn--focus offset-btn--full"
+                onClick={() => onAction('leave')}
+              >
+                Close Tab
+              </button>
+            )}
+            <button
+              type="button"
+              className="offset-link-btn offset-link-btn--subtle"
+              onClick={handleEndFocus}
+            >
+              End Focus Mode
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   if (payload.stage === 'floating') {
     return (
@@ -138,7 +286,7 @@ export function InterruptionOverlay({
           </p>
 
           <div className="offset-actions-row">
-            {payload.returnTab ? (
+            {payload.returnTab && returnLabel ? (
               <button
                 ref={leaveBtnRef}
                 type="button"
@@ -147,7 +295,7 @@ export function InterruptionOverlay({
                   onAction('leave', { returnToProductiveTab: true })
                 }
               >
-                Back to {payload.returnTab.domain}
+                Back to {returnLabel}
               </button>
             ) : (
               <button
@@ -271,30 +419,44 @@ export function InterruptionOverlay({
             </div>
           </div>
 
+          {payload.previousIntentTag && (
+            <div className="offset-intent-echo">
+              Earlier you picked:{' '}
+              <strong>&lsquo;{payload.previousIntentTag}&rsquo;</strong>. Still
+              intentional?
+            </div>
+          )}
+
           <div className="offset-intent-section">
             <div className="offset-intent-label">
               Optional: what brought you here?
             </div>
             <div className="offset-intent-pills">
-              {INTENT_OPTIONS.map((opt) => (
+              {MODAL_INTENT_OPTIONS.map((opt) => (
                 <button
-                  key={opt}
+                  key={opt.tag}
                   type="button"
                   className={`offset-chip ${
-                    selectedIntent === opt ? 'offset-chip--selected' : ''
+                    selectedIntent === opt.tag ? 'offset-chip--selected' : ''
                   }`}
-                  onClick={() =>
-                    setSelectedIntent((prev) => (prev === opt ? undefined : opt))
-                  }
+                  onClick={() => {
+                    if (selectedIntent === opt.tag) {
+                      setSelectedIntent(undefined);
+                      setSelectedDurationSec(undefined);
+                    } else {
+                      setSelectedIntent(opt.tag);
+                      setSelectedDurationSec(opt.durationSec);
+                    }
+                  }}
                 >
-                  {opt}
+                  {opt.label}
                 </button>
               ))}
             </div>
           </div>
 
           <div className="offset-actions-stack">
-            {payload.returnTab && (
+            {payload.returnTab && returnLabel && (
               <button
                 ref={leaveBtnRef}
                 type="button"
@@ -306,7 +468,7 @@ export function InterruptionOverlay({
                   })
                 }
               >
-                Return to {payload.returnTab.domain}
+                Return to {returnLabel}
               </button>
             )}
             <button
@@ -326,12 +488,15 @@ export function InterruptionOverlay({
               disabled={!unlocked}
               className="offset-btn offset-btn--secondary offset-btn--full"
               onClick={() =>
-                onAction('continue', { intentTag: selectedIntent })
+                onAction('continue', {
+                  intentTag: selectedIntent,
+                  customDurationSec: selectedDurationSec,
+                })
               }
             >
               {!unlocked && <BreathingRing progress={progress} />}
               {unlocked
-                ? `Continue for ${snoozeMinutes} min`
+                ? `Continue for ${continueMinutes} min`
                 : `Pause… continue unlocks in ${remainingSec}s`}
             </button>
           </div>
@@ -398,7 +563,7 @@ export function InterruptionOverlay({
         )}
 
         <div className="offset-actions-center">
-          {payload.returnTab && (
+          {payload.returnTab && returnLabel && (
             <button
               ref={leaveBtnRef}
               type="button"
@@ -407,7 +572,7 @@ export function InterruptionOverlay({
                 onAction('leave', { returnToProductiveTab: true })
               }
             >
-              Return to {payload.returnTab.domain}
+              Return to {returnLabel}
             </button>
           )}
           <button

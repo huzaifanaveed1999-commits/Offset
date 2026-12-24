@@ -47,6 +47,12 @@ export interface StrategyTip {
   action?: StrategyTipAction;
 }
 
+export interface EscapeTriggerEntry {
+  fromDomain: string;
+  toDomain: string;
+  count: number;
+}
+
 export interface WeekOverWeekDelta {
   prevDistractingMs: number;
   prevProductiveMs: number;
@@ -88,6 +94,12 @@ export interface OverviewSnapshot {
   strategyTips: StrategyTip[];
   /** Week-over-week comparison against the prior equivalent window. */
   weekDelta: WeekOverWeekDelta;
+  /** Top precedingDomain -> distracting domain transitions in the 7-day window. */
+  escapeTriggers: EscapeTriggerEntry[];
+  /** % of leave/break events not followed by a distracting session within 15m. */
+  trueRecoveryRatePct: number;
+  /** Longest contiguous non-distracting active streak in the 7-day window. */
+  longestCleanStreakMs: number;
 }
 
 export function createEmptyDailySummary(dateKey: string): DailySummary {
@@ -582,6 +594,62 @@ export function buildOverviewSnapshot(params: {
     leaveRateDeltaPts,
   };
 
+  // Compute escape triggers (precedingDomain -> distracting domain), true
+  // recovery rate, and longest clean streak across the active 7-day window.
+  const polarityByCategory = new Map(categories.map((c) => [c.id, c.polarity]));
+  const weekSessions = sessions
+    .filter((s) => dateKeySet.has(s.dateKey) && s.activeDurationMs > 0)
+    .sort((a, b) => a.startTime - b.startTime);
+
+  const triggerCounts = new Map<string, EscapeTriggerEntry>();
+  let longestCleanStreakMs = 0;
+  let currentCleanStreakMs = 0;
+  const distractingStartTimes: number[] = [];
+
+  for (const s of weekSessions) {
+    const polarity = polarityByCategory.get(s.categoryId) ?? 'neutral';
+    if (polarity === 'distracting') {
+      distractingStartTimes.push(s.startTime);
+      currentCleanStreakMs = 0;
+      if (s.precedingDomain && s.precedingDomain !== s.domain) {
+        const key = `${s.precedingDomain}→${s.domain}`;
+        const prev = triggerCounts.get(key);
+        if (prev) prev.count += 1;
+        else
+          triggerCounts.set(key, {
+            fromDomain: s.precedingDomain,
+            toDomain: s.domain,
+            count: 1,
+          });
+      }
+    } else {
+      currentCleanStreakMs += s.activeDurationMs;
+      if (currentCleanStreakMs > longestCleanStreakMs) {
+        longestCleanStreakMs = currentCleanStreakMs;
+      }
+    }
+  }
+
+  const escapeTriggers = Array.from(triggerCounts.values())
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 5);
+
+  const recoveryEvents = weekEvents.filter(
+    (ev) => ev.action === 'leave' || ev.action === 'break'
+  );
+  let trueRecoveries = 0;
+  const RELAPSE_WINDOW_MS = 15 * 60_000;
+  for (const ev of recoveryEvents) {
+    const relapsed = distractingStartTimes.some(
+      (t) => t > ev.timestamp && t <= ev.timestamp + RELAPSE_WINDOW_MS
+    );
+    if (!relapsed) trueRecoveries += 1;
+  }
+  const trueRecoveryRatePct =
+    recoveryEvents.length > 0
+      ? Math.round((trueRecoveries / recoveryEvents.length) * 100)
+      : 0;
+
   return {
     todayKey,
     dailySeries,
@@ -596,6 +664,9 @@ export function buildOverviewSnapshot(params: {
     intentBreakdown,
     strategyTips,
     weekDelta,
+    escapeTriggers,
+    trueRecoveryRatePct,
+    longestCleanStreakMs,
   };
 }
 

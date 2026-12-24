@@ -119,7 +119,20 @@ describe('resolveEffectiveRule', () => {
     expect(resolved?.categoryId).toBe('neutral');
   });
 
-  it('applies focus mode multiplier when no explicit override exists, and override when present', () => {
+  it('applies 3-state protection modes: Balanced 1x, Focus 0.5x, Free Time suppresses interruptions while keeping category', () => {
+    // Balanced (normal, 1x) keeps YouTube at 900s
+    const inBalanced = resolveEffectiveRule({
+      url: 'https://youtube.com/watch?v=1',
+      rules: DEFAULT_WEBSITE_RULES,
+      modes: DEFAULT_FOCUS_MODES,
+      overrides: DEFAULT_MODE_OVERRIDES,
+      exceptions: [],
+      settings: { ...DEFAULT_SETTINGS, activeModeId: 'normal' },
+      now: NOW,
+    });
+    expect(inBalanced?.effectiveIntervalSec).toBe(900);
+    expect(inBalanced?.shouldInterrupt).toBe(true);
+
     // Focus mode (0.5x) halves YouTube from 900s to 450s
     const inFocus = resolveEffectiveRule({
       url: 'https://youtube.com/watch?v=1',
@@ -131,29 +144,41 @@ describe('resolveEffectiveRule', () => {
       now: NOW,
     });
     expect(inFocus?.effectiveIntervalSec).toBe(450);
+    expect(inFocus?.shouldInterrupt).toBe(true);
 
-    // Learning mode has explicit override: YouTube = 2700s (45m), Shorts = 180s (3m)
-    const ytLearning = resolveEffectiveRule({
+    // Free Time disables interruptions while still preserving rule/category for passive timer
+    const inFreeTime = resolveEffectiveRule({
+      url: 'https://instagram.com',
+      rules: DEFAULT_WEBSITE_RULES,
+      modes: DEFAULT_FOCUS_MODES,
+      overrides: DEFAULT_MODE_OVERRIDES,
+      exceptions: [],
+      settings: { ...DEFAULT_SETTINGS, activeModeId: 'free_time' },
+      now: NOW,
+    });
+    expect(inFreeTime?.rule?.id).toBe('rule-instagram');
+    expect(inFreeTime?.shouldInterrupt).toBe(false);
+    expect(inFreeTime?.effectiveIntervalSec).toBeNull();
+    expect(inFreeTime?.categoryId).toBe('social');
+
+    // Explicit mode overrides still work when supplied
+    const withOverride = resolveEffectiveRule({
       url: 'https://youtube.com/watch?v=lecture',
       rules: DEFAULT_WEBSITE_RULES,
       modes: DEFAULT_FOCUS_MODES,
-      overrides: DEFAULT_MODE_OVERRIDES,
+      overrides: [
+        {
+          id: 'ovr-1',
+          modeId: 'focus',
+          ruleId: 'rule-youtube',
+          intervalSec: 1200,
+        },
+      ],
       exceptions: [],
-      settings: { ...DEFAULT_SETTINGS, activeModeId: 'learning' },
+      settings: { ...DEFAULT_SETTINGS, activeModeId: 'focus' },
       now: NOW,
     });
-    expect(ytLearning?.effectiveIntervalSec).toBe(2700);
-
-    const shortsLearning = resolveEffectiveRule({
-      url: 'https://youtube.com/shorts/doomscroll',
-      rules: DEFAULT_WEBSITE_RULES,
-      modes: DEFAULT_FOCUS_MODES,
-      overrides: DEFAULT_MODE_OVERRIDES,
-      exceptions: [],
-      settings: { ...DEFAULT_SETTINGS, activeModeId: 'learning' },
-      now: NOW,
-    });
-    expect(shortsLearning?.effectiveIntervalSec).toBe(180);
+    expect(withOverride?.effectiveIntervalSec).toBe(1200);
   });
 
   it('suppresses interruption for active TempException and stops suppressing once expired', () => {

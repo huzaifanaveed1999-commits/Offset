@@ -44,6 +44,13 @@ export function ExitApp() {
     void sendToBackground({ type: 'JUMP_TO_PRODUCTIVE_TAB' });
   };
 
+  const returnLabel = returnTab
+    ? (() => {
+        const raw = returnTab.title?.trim() || returnTab.domain;
+        return raw.length <= 28 ? raw : `${raw.slice(0, 27).trimEnd()}…`;
+      })()
+    : null;
+
   useEffect(() => {
     if (mode !== 'break') return;
     const endAt = Date.now() + totalSec * 1000;
@@ -146,10 +153,23 @@ export function ExitApp() {
             </p>
 
             <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
+              {returnTab && returnLabel && (
+                <button
+                  type="button"
+                  onClick={handleJumpBack}
+                  className="w-full sm:w-auto rounded-full bg-[#1ED760] hover:bg-[#1FDF64] text-black font-bold text-sm px-6 py-3 transition cursor-pointer"
+                >
+                  Return to {returnLabel}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={closeCurrentTab}
-                className="w-full sm:w-auto rounded-full bg-[#1ED760] hover:bg-[#1FDF64] text-black font-bold text-sm px-6 py-3 transition cursor-pointer"
+                className={`w-full sm:w-auto rounded-full font-bold text-sm px-6 py-3 transition cursor-pointer ${
+                  returnTab
+                    ? 'bg-[#242424] hover:bg-[#2a2a2a] border border-white/10 text-white font-semibold'
+                    : 'bg-[#1ED760] hover:bg-[#1FDF64] text-black'
+                }`}
               >
                 Close Tab
               </button>
@@ -190,13 +210,13 @@ export function ExitApp() {
             )}
 
             <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
-              {returnTab && (
+              {returnTab && returnLabel && (
                 <button
                   type="button"
                   onClick={handleJumpBack}
                   className="w-full sm:w-auto rounded-full bg-[#1ED760] hover:bg-[#1FDF64] text-black font-bold text-sm px-6 py-3 transition cursor-pointer"
                 >
-                  Return to {returnTab.domain}
+                  Return to {returnLabel}
                 </button>
               )}
               <button

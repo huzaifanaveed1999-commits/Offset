@@ -726,4 +726,83 @@ describe('TrackerEngine', () => {
     await h.engine.syncActiveTab({ ...shortsTab, focused: true });
     expect(h.getScheduledAt()).toBe(h.getNow() + 180_000);
   });
+
+  it('hard-blocks blockInFocus sites immediately with focus_block stage in Focus mode', async () => {
+    const h = createHarness();
+    await h.engine.setActiveMode('focus');
+
+    const igTab = { tabId: 1, windowId: 10, url: 'https://instagram.com' };
+    h.setActiveTab(igTab);
+    await h.engine.syncActiveTab({ ...igTab, focused: true });
+
+    // Scheduled almost immediately (within 1s)
+    expect(h.getScheduledAt()).not.toBeNull();
+    expect((h.getScheduledAt() ?? 0) - h.getNow()).toBeLessThanOrEqual(500);
+
+    h.advance(300);
+    await h.engine.onInterruptAlarm();
+    expect(h.shownInterruptions).toHaveLength(1);
+    expect(h.shownInterruptions[0]?.payload.stage).toBe('focus_block');
+    expect(h.shownInterruptions[0]?.payload.domain).toBe('instagram.com');
+  });
+
+  it('suppresses interruptions in Free Time while still tracking cumulative active duration', async () => {
+    const h = createHarness();
+    await h.engine.setActiveMode('free_time');
+
+    const discordTab = { tabId: 1, windowId: 10, url: 'https://discord.com/channels/@me' };
+    h.setActiveTab(discordTab);
+    await h.engine.syncActiveTab({ ...discordTab, focused: true });
+    expect(h.getScheduledAt()).toBeNull();
+
+    // Spend 12 minutes in Free Time (with 1-min MV3 heartbeats) -> no interruption, time still recorded!
+    for (let i = 0; i < 12; i += 1) {
+      h.advance(60_000);
+      await h.engine.onHeartbeat();
+    }
+    await h.engine.onWindowFocusChanged(false);
+
+    expect(h.shownInterruptions).toHaveLength(0);
+    const totals = await h.storage.getDomainTotals('discord.com', h.getNow());
+    expect(totals.todayMs).toBe(12 * 60_000);
+    expect(totals.weekMs).toBe(12 * 60_000);
+  });
+
+  it('starts a timed Focus Sprint and auto-reverts to Balanced after expiry', async () => {
+    const h = createHarness();
+    const { endsAt } = await h.engine.startFocusSprint(15 * 60_000, 'Finish lab notes');
+    expect(endsAt).toBe(h.getNow() + 15 * 60_000);
+
+    const cfgDuring = await h.storage.getConfig();
+    expect(cfgDuring.settings.activeModeId).toBe('focus');
+    expect(cfgDuring.settings.focusAnchor).toBe('Finish lab notes');
+
+    // Advance past sprint expiry -> heartbeat auto-reverts to Balanced ('normal')
+    h.advance(16 * 60_000);
+    await h.engine.onHeartbeat();
+
+    const cfgAfter = await h.storage.getConfig();
+    expect(cfgAfter.settings.activeModeId).toBe('normal');
+    expect(cfgAfter.settings.focusSprintEndsAt).toBeNull();
+  });
+
+  it('stamps precedingDomain when drifting from a work tab to a distracting tab', async () => {
+    const h = createHarness();
+    const workTab = { tabId: 1, windowId: 10, url: 'https://github.com/org/repo' };
+    h.setActiveTab(workTab);
+    await h.engine.syncActiveTab({ ...workTab, focused: true });
+    h.advance(60_000);
+
+    const igTab = { tabId: 2, windowId: 10, url: 'https://instagram.com' };
+    h.setActiveTab(igTab);
+    await h.engine.syncActiveTab({ ...igTab, focused: true });
+    h.advance(30_000);
+    await h.engine.onWindowFocusChanged(false);
+
+    const sessions = await h.storage.getUsageSessionsByDate(
+      getLocalDateKey(h.getNow())
+    );
+    const igSession = sessions.find((s) => s.domain === 'instagram.com');
+    expect(igSession?.precedingDomain).toBe('github.com');
+  });
 });

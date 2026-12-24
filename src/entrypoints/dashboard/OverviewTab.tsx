@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import {
   Activity,
+  ArrowRight,
   ArrowUpRight,
   ChevronDown,
   ChevronRight,
@@ -10,11 +11,12 @@ import {
   LogOut,
   Mic,
   RefreshCw,
+  RotateCcw,
   ShieldCheck,
-  Sparkles,
 } from 'lucide-react';
 import {
   formatWeeklyDigestMarkdown,
+  type EscapeTriggerEntry,
   type OverviewSnapshot,
   type StrategyTip,
   type StrategyTipAction,
@@ -382,6 +384,62 @@ function StrategyTipsCard({
   );
 }
 
+function EscapeTriggersCard({ triggers }: { triggers: EscapeTriggerEntry[] }) {
+  const maxCount = Math.max(1, ...triggers.map((t) => t.count));
+
+  return (
+    <div className="rounded-2xl bg-[#181818] border border-white/[0.07] p-6">
+      <div className="mb-4">
+        <h2 className="text-base font-bold text-white">Escape Triggers</h2>
+        <p className="text-xs text-[#b3b3b3] mt-0.5">
+          Top site switches that led into distracting sessions over the last 7
+          days.
+        </p>
+      </div>
+
+      {triggers.length === 0 ? (
+        <div className="rounded-xl bg-[#121212] border border-white/[0.05] px-4 py-6 text-center text-xs text-[#727272]">
+          No escape transitions recorded yet — Offset will surface which sites
+          pull you off task here.
+        </div>
+      ) : (
+        <ul className="space-y-2.5">
+          {triggers.slice(0, 6).map((t) => {
+            const widthPct = Math.max(8, Math.round((t.count / maxCount) * 100));
+            return (
+              <li
+                key={`${t.fromDomain}->${t.toDomain}`}
+                className="rounded-xl bg-[#121212] border border-white/[0.05] px-3.5 py-2.5 space-y-1.5"
+              >
+                <div className="flex items-center justify-between gap-3 text-xs">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="font-semibold text-[#d4d4d4] truncate">
+                      {t.fromDomain}
+                    </span>
+                    <ArrowRight className="w-3.5 h-3.5 text-[#727272] shrink-0" />
+                    <span className="font-semibold text-[#FCA5A5] truncate">
+                      {t.toDomain}
+                    </span>
+                  </div>
+                  <span className="rounded-full bg-[#EF4444]/15 border border-[#EF4444]/30 px-2 py-0.5 text-[11px] font-bold text-[#FCA5A5] tabular-nums shrink-0">
+                    {t.count}×
+                  </span>
+                </div>
+                <div className="h-1 w-full rounded-full bg-white/[0.06] overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-[#FB7185]/80 transition-all duration-300"
+                    style={{ width: `${widthPct}%` }}
+                  />
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 export function OverviewTab({
   snapshot,
   categories,
@@ -465,7 +523,7 @@ export function OverviewTab({
               className="w-2 h-2 rounded-full"
               style={{ backgroundColor: modeColor }}
             />
-            <span>{activeMode?.name ?? 'Normal'} Mode</span>
+            <span>{activeMode?.name ?? 'Balanced'}</span>
             <span className="text-[#727272]">·</span>
             <span>Local Overview</span>
           </div>
@@ -566,14 +624,14 @@ export function OverviewTab({
 
         <div className="rounded-2xl bg-[#181818] border border-white/[0.07] p-5">
           <div className="flex items-center justify-between text-xs font-semibold text-[#b3b3b3] mb-3">
-            <span>Productive Share</span>
-            <Sparkles className="w-4 h-4 text-[#1ED760]" />
+            <span>True Recovery Rate</span>
+            <RotateCcw className="w-4 h-4 text-[#1ED760]" />
           </div>
           <div className="text-2xl font-extrabold tabular-nums tracking-tight text-[#1ED760]">
-            {totals?.productiveSharePct ?? 0}%
+            {snapshot?.trueRecoveryRatePct ?? 0}%
           </div>
           <div className="text-[11px] text-[#727272] mt-1.5 tabular-nums">
-            {formatHumanDuration(totals?.productiveMs ?? 0)} productive
+            Clean streak: {formatHumanDuration(snapshot?.longestCleanStreakMs ?? 0)}
           </div>
         </div>
 
@@ -850,7 +908,7 @@ export function OverviewTab({
       </section>
 
       {/* Peak Drift Hours + Strategy Tips */}
-      <section className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      <section className="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-6">
         <PeakDriftHoursCard
           hourlyDriftMs={snapshot?.hourlyDriftMs ?? new Array<number>(24).fill(0)}
         />
@@ -858,6 +916,11 @@ export function OverviewTab({
           tips={snapshot?.strategyTips ?? []}
           onApplyTip={onApplyTip}
         />
+      </section>
+
+      {/* Escape Triggers */}
+      <section>
+        <EscapeTriggersCard triggers={snapshot?.escapeTriggers ?? []} />
       </section>
     </>
   );

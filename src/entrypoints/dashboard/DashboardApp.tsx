@@ -4,9 +4,7 @@ import {
   CalendarClock,
   Download,
   Globe,
-  Pause,
   Pencil,
-  Play,
   Plus,
   Search,
   Settings as SettingsIcon,
@@ -59,6 +57,8 @@ interface RuleFormState {
   interruptionStyle: InterruptionStyle;
   enabled: boolean;
   trackWhenAudible: boolean;
+  balancedBouncer: boolean;
+  blockInFocus: boolean;
 }
 
 function emptyRuleForm(defaultIntervalSec: number): RuleFormState {
@@ -74,6 +74,8 @@ function emptyRuleForm(defaultIntervalSec: number): RuleFormState {
     interruptionStyle: 'ladder',
     enabled: true,
     trackWhenAudible: false,
+    balancedBouncer: false,
+    blockInFocus: false,
   };
 }
 
@@ -98,6 +100,8 @@ function ruleToForm(rule: WebsiteRule): RuleFormState {
     interruptionStyle: rule.interruptionStyle,
     enabled: rule.enabled,
     trackWhenAudible: rule.trackWhenAudible,
+    balancedBouncer: Boolean(rule.balancedBouncer),
+    blockInFocus: Boolean(rule.blockInFocus),
   };
 }
 
@@ -108,7 +112,6 @@ export function DashboardApp() {
   const [config, setConfig] = useState<ConfigBundle | null>(null);
   const [overview, setOverview] = useState<OverviewSnapshot | null>(null);
   const [overviewLoading, setOverviewLoading] = useState(false);
-  const [pauseUntil, setPauseUntil] = useState<number | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -144,8 +147,6 @@ export function DashboardApp() {
     const cfg = await repo.getConfig();
     setConfig(cfg);
     setSettingsDraft(cfg.settings);
-    const tracking = await repo.getTrackingState();
-    setPauseUntil(tracking.pauseUntil);
   }, [repo]);
 
   const loadOverview = useCallback(async () => {
@@ -215,8 +216,6 @@ export function DashboardApp() {
     });
   }, [config, searchQuery, categoryFilter]);
 
-  const isPaused = pauseUntil !== null && pauseUntil > Date.now();
-
   const handleOpenAdd = () => {
     setForm(emptyRuleForm(config?.settings.globalDefaultIntervalSec ?? 900));
     setFormError(null);
@@ -254,6 +253,8 @@ export function DashboardApp() {
       interruptionStyle: form.interruptionStyle,
       enabled: form.enabled,
       trackWhenAudible: form.trackWhenAudible,
+      balancedBouncer: form.balancedBouncer,
+      blockInFocus: form.blockInFocus,
     });
 
     if (!parsed.success) {
@@ -279,6 +280,8 @@ export function DashboardApp() {
               interruptionStyle: v.interruptionStyle,
               enabled: v.enabled,
               trackWhenAudible: v.trackWhenAudible,
+              balancedBouncer: Boolean(v.balancedBouncer),
+              blockInFocus: Boolean(v.blockInFocus),
               updatedAt: now,
             }
           : r
@@ -295,6 +298,8 @@ export function DashboardApp() {
         interruptionStyle: v.interruptionStyle,
         enabled: v.enabled,
         trackWhenAudible: v.trackWhenAudible,
+        balancedBouncer: Boolean(v.balancedBouncer),
+        blockInFocus: Boolean(v.blockInFocus),
         createdAt: now,
         updatedAt: now,
       };
@@ -333,21 +338,7 @@ export function DashboardApp() {
     await sendToBackground({ type: 'SET_ACTIVE_MODE', modeId });
     await loadConfig();
     const m = config?.modes.find((x) => x.id === modeId);
-    if (m) notify(`Switched to ${m.name} mode`);
-  };
-
-  const handleTogglePause = async () => {
-    if (isPaused) {
-      await sendToBackground({ type: 'RESUME_MONITORING' });
-      notify('Monitoring resumed');
-    } else {
-      await sendToBackground({
-        type: 'PAUSE_MONITORING',
-        durationMs: 15 * 60 * 1000,
-      });
-      notify('Paused monitoring for 15 minutes');
-    }
-    await loadConfig();
+    if (m) notify(`Switched to ${m.name}`);
   };
 
   const handleSaveSettings = async (e: React.FormEvent) => {
@@ -586,10 +577,10 @@ export function DashboardApp() {
             </button>
           </nav>
 
-          {/* Active Mode Selector */}
+          {/* Protection State Selector */}
           <div className="mt-8 px-2">
             <div className="text-[10px] font-bold uppercase tracking-wider text-[#727272] mb-2.5">
-              Active Mode
+              Protection State
             </div>
             <div className="space-y-1">
               {config?.modes.map((mode) => {
@@ -613,7 +604,9 @@ export function DashboardApp() {
                       {mode.name}
                     </span>
                     <span className="text-[10px] text-[#727272] tabular-nums">
-                      {mode.globalIntervalMultiplier}×
+                      {mode.id === 'free_time'
+                        ? 'Off'
+                        : `${mode.globalIntervalMultiplier}×`}
                     </span>
                   </button>
                 );
@@ -623,30 +616,12 @@ export function DashboardApp() {
         </div>
 
         {/* Bottom Status Card */}
-        <div className="rounded-xl bg-[#181818] border border-white/[0.06] p-3">
-          <div className="flex items-center justify-between gap-2">
-            <div className="min-w-0">
-              <div className="text-[11px] font-semibold text-white truncate">
-                {isPaused ? 'Paused' : 'Monitoring Active'}
-              </div>
-              <div className="text-[10px] text-[#727272]">100% local-first</div>
+        <div className="rounded-xl bg-[#181818] border border-white/[0.06] px-3 py-2.5">
+          <div className="flex items-center gap-2">
+            <span className="w-2 h-2 rounded-full bg-[#1ED760] shrink-0" />
+            <div className="text-[11px] font-semibold text-white truncate">
+              100% local-first · Tracking active
             </div>
-            <button
-              type="button"
-              onClick={() => void handleTogglePause()}
-              aria-label={isPaused ? 'Resume monitoring' : 'Pause monitoring'}
-              className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 transition cursor-pointer ${
-                isPaused
-                  ? 'bg-[#1ED760] text-black hover:bg-[#1FDF64]'
-                  : 'bg-[#2A2A2A] text-white hover:bg-[#363636]'
-              }`}
-            >
-              {isPaused ? (
-                <Play className="w-3.5 h-3.5 fill-current" />
-              ) : (
-                <Pause className="w-3.5 h-3.5" />
-              )}
-            </button>
           </div>
         </div>
       </aside>
@@ -937,7 +912,7 @@ export function DashboardApp() {
                       className="w-2 h-2 rounded-full"
                       style={{ backgroundColor: modeColor }}
                     />
-                    <span>{activeMode?.name ?? 'Normal'} Mode</span>
+                    <span>{activeMode?.name ?? 'Balanced'}</span>
                     <span className="text-[#727272]">·</span>
                     <span className="tabular-nums">
                       {config?.rules.filter((r) => r.enabled).length ?? 0} active
@@ -1037,7 +1012,7 @@ export function DashboardApp() {
                           className="grid grid-cols-[minmax(180px,2fr)_130px_110px_150px_70px_84px] gap-4 items-center px-5 py-3.5 hover:bg-[#242424]/70 transition"
                         >
                           <div className="min-w-0">
-                            <div className="flex items-center gap-2">
+                            <div className="flex flex-wrap items-center gap-1.5">
                               <span
                                 className={`font-semibold text-sm truncate ${
                                   rule.enabled ? 'text-white' : 'text-[#727272]'
@@ -1048,6 +1023,16 @@ export function DashboardApp() {
                               {rule.urlPattern && (
                                 <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-white/[0.07] text-[#b3b3b3] shrink-0">
                                   {rule.urlPattern}
+                                </span>
+                              )}
+                              {rule.balancedBouncer && (
+                                <span className="rounded-full bg-[#F59E0B]/15 border border-[#F59E0B]/30 px-2 py-0.5 text-[10px] font-semibold text-[#FCD34D] shrink-0">
+                                  Bouncer
+                                </span>
+                              )}
+                              {rule.blockInFocus && (
+                                <span className="rounded-full bg-[#6366F1]/20 border border-[#6366F1]/40 px-2 py-0.5 text-[10px] font-semibold text-[#C7D2FE] shrink-0">
+                                  Focus Block
                                 </span>
                               )}
                             </div>
@@ -1694,25 +1679,67 @@ export function DashboardApp() {
                 </select>
               </label>
 
-              <label className="flex items-center justify-between gap-4 pt-2 border-t border-white/[0.06] cursor-pointer">
-                <div>
-                  <div className="text-xs font-semibold text-white">
-                    Keep counting while playing audio
+              <div className="space-y-4 pt-3 border-t border-white/[0.06]">
+                <label className="flex items-center justify-between gap-4 cursor-pointer">
+                  <div>
+                    <div className="text-xs font-semibold text-white">
+                      Keep counting while playing audio
+                    </div>
+                    <div className="text-[11px] text-[#727272]">
+                      Prevents idle pauses while watching videos or listening on
+                      this site.
+                    </div>
                   </div>
-                  <div className="text-[11px] text-[#727272]">
-                    Prevents idle pauses while watching videos or listening on
-                    this site.
+                  <input
+                    type="checkbox"
+                    checked={form.trackWhenAudible}
+                    onChange={(e) =>
+                      setForm({ ...form, trackWhenAudible: e.target.checked })
+                    }
+                    className="w-4 h-4 accent-[#1ED760] shrink-0"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between gap-4 cursor-pointer">
+                  <div>
+                    <div className="text-xs font-semibold text-white">
+                      Bouncing panel in Balanced mode
+                    </div>
+                    <div className="text-[11px] text-[#727272]">
+                      Shows a moving DVD-style distraction panel on this site in
+                      Balanced mode.
+                    </div>
                   </div>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={form.trackWhenAudible}
-                  onChange={(e) =>
-                    setForm({ ...form, trackWhenAudible: e.target.checked })
-                  }
-                  className="w-4 h-4 accent-[#1ED760]"
-                />
-              </label>
+                  <input
+                    type="checkbox"
+                    checked={form.balancedBouncer}
+                    onChange={(e) =>
+                      setForm({ ...form, balancedBouncer: e.target.checked })
+                    }
+                    className="w-4 h-4 accent-[#F59E0B] shrink-0"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between gap-4 cursor-pointer">
+                  <div>
+                    <div className="text-xs font-semibold text-white">
+                      Block site in Focus mode
+                    </div>
+                    <div className="text-[11px] text-[#727272]">
+                      Hard-blocks this site with a Focus screen while Focus mode
+                      is active.
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={form.blockInFocus}
+                    onChange={(e) =>
+                      setForm({ ...form, blockInFocus: e.target.checked })
+                    }
+                    className="w-4 h-4 accent-[#6366F1] shrink-0"
+                  />
+                </label>
+              </div>
 
               <div className="mt-auto pt-6 flex items-center justify-end gap-3 border-t border-white/[0.08]">
                 <button

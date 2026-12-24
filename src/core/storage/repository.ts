@@ -20,6 +20,7 @@ import type {
   ConfigBundle,
   DailySummary,
   FocusMode,
+  HudPrefs,
   InterruptionEvent,
   ModeRuleOverride,
   ScheduleRule,
@@ -45,7 +46,14 @@ export const STORAGE_KEYS = {
   settings: 'offset:settings',
   trackingState: 'offset:trackingState',
   ruleTimers: 'offset:ruleTimers',
+  hudPrefs: 'offset:hudPrefs',
 } as const;
+
+export const DEFAULT_HUD_PREFS: HudPrefs = {
+  hidden: false,
+  x: null,
+  y: null,
+};
 
 export interface StorageRepository {
   ensureInitialized(): Promise<void>;
@@ -58,6 +66,12 @@ export interface StorageRepository {
   saveTempExceptions(exceptions: TempException[]): Promise<void>;
   getTrackingState(): Promise<ActiveTrackingState>;
   saveTrackingState(state: ActiveTrackingState): Promise<void>;
+  getHudPrefs(): Promise<HudPrefs>;
+  saveHudPrefs(prefs: HudPrefs): Promise<void>;
+  getDomainTotals(
+    domain: string,
+    nowMs?: number
+  ): Promise<{ todayMs: number; weekMs: number }>;
   upsertUsageSession(session: UsageSession): Promise<void>;
   closeOrphanSessions(fallbackEndTime?: number): Promise<number>;
   recordInterruptionEvent(event: InterruptionEvent): Promise<void>;
@@ -217,6 +231,54 @@ export class ChromeStorageRepository implements StorageRepository {
       STORAGE_KEYS.settings,
     ]);
 
+    const rawRules =
+      (data[STORAGE_KEYS.rules] as WebsiteRule[] | undefined) ??
+      DEFAULT_WEBSITE_RULES;
+    const starterDefaults = new Map(
+      DEFAULT_WEBSITE_RULES.map((r) => [r.id, r])
+    );
+    const rules = rawRules.map((r) => {
+      const starter = starterDefaults.get(r.id);
+      if (!starter) return r;
+      return {
+        ...r,
+        balancedBouncer:
+          r.balancedBouncer !== undefined
+            ? r.balancedBouncer
+            : starter.balancedBouncer,
+        blockInFocus:
+          r.blockInFocus !== undefined ? r.blockInFocus : starter.blockInFocus,
+      };
+    });
+
+    const rawModes =
+      (data[STORAGE_KEYS.modes] as FocusMode[] | undefined) ??
+      DEFAULT_FOCUS_MODES;
+    const hasFreeTime = rawModes.some((m) => m.id === 'free_time');
+    const modes = hasFreeTime
+      ? rawModes.map((m) => {
+          const def = DEFAULT_FOCUS_MODES.find((d) => d.id === m.id);
+          return m.isSystem && def ? { ...def } : m;
+        })
+      : [
+          ...DEFAULT_FOCUS_MODES.map((m) => ({ ...m })),
+          ...rawModes.filter((m) => !m.isSystem),
+        ];
+
+    const rawSettings: UserSettings = {
+      ...DEFAULT_SETTINGS,
+      ...((data[STORAGE_KEYS.settings] as Partial<UserSettings> | undefined) ??
+        {}),
+    };
+    const migratedModeId =
+      rawSettings.activeModeId === 'learning'
+        ? 'normal'
+        : rawSettings.activeModeId === 'relaxation'
+          ? 'free_time'
+          : modes.some((m) => m.id === rawSettings.activeModeId)
+            ? rawSettings.activeModeId
+            : 'normal';
+
     return {
       schemaVersion:
         (data[STORAGE_KEYS.schemaVersion] as number | undefined) ??
@@ -224,12 +286,8 @@ export class ChromeStorageRepository implements StorageRepository {
       categories:
         (data[STORAGE_KEYS.categories] as Category[] | undefined) ??
         DEFAULT_CATEGORIES,
-      rules:
-        (data[STORAGE_KEYS.rules] as WebsiteRule[] | undefined) ??
-        DEFAULT_WEBSITE_RULES,
-      modes:
-        (data[STORAGE_KEYS.modes] as FocusMode[] | undefined) ??
-        DEFAULT_FOCUS_MODES,
+      rules,
+      modes,
       modeOverrides:
         (data[STORAGE_KEYS.modeOverrides] as ModeRuleOverride[] | undefined) ??
         DEFAULT_MODE_OVERRIDES,
@@ -239,9 +297,8 @@ export class ChromeStorageRepository implements StorageRepository {
         (data[STORAGE_KEYS.tempExceptions] as TempException[] | undefined) ??
         [],
       settings: {
-        ...DEFAULT_SETTINGS,
-        ...((data[STORAGE_KEYS.settings] as Partial<UserSettings> | undefined) ??
-          {}),
+        ...rawSettings,
+        activeModeId: migratedModeId,
       },
     };
   }
@@ -311,6 +368,39 @@ export class ChromeStorageRepository implements StorageRepository {
         [STORAGE_KEYS.ruleTimers]: ruleTimers ?? {},
       }),
     ]);
+  }
+
+  async getHudPrefs(): Promise<HudPrefs> {
+    const data = await chrome.storage.local.get(STORAGE_KEYS.hudPrefs);
+    const saved = data[STORAGE_KEYS.hudPrefs] as Partial<HudPrefs> | undefined;
+    return {
+      hidden: Boolean(saved?.hidden),
+      x: typeof saved?.x === 'number' ? saved.x : null,
+      y: typeof saved?.y === 'number' ? saved.y : null,
+    };
+  }
+
+  async saveHudPrefs(prefs: HudPrefs): Promise<void> {
+    await chrome.storage.local.set({ [STORAGE_KEYS.hudPrefs]: prefs });
+  }
+
+  async getDomainTotals(
+    domain: string,
+    nowMs = Date.now()
+  ): Promise<{ todayMs: number; weekMs: number }> {
+    const normalized = domain.toLowerCase().replace(/^www\./, '');
+    const todayKey = getLocalDateKey(nowMs);
+    const keys = getRecentDateKeys(7, nowMs);
+    const sessions = await this.getUsageSessionsByDateRange(keys);
+    let todayMs = 0;
+    let weekMs = 0;
+    for (const s of sessions) {
+      if (s.domain !== normalized) continue;
+      const dur = Math.max(0, s.activeDurationMs);
+      weekMs += dur;
+      if (s.dateKey === todayKey) todayMs += dur;
+    }
+    return { todayMs, weekMs };
   }
 
   async upsertUsageSession(session: UsageSession): Promise<void> {
@@ -451,6 +541,7 @@ export class ChromeStorageRepository implements StorageRepository {
 export class InMemoryStorageRepository implements StorageRepository {
   private config: ConfigBundle;
   private trackingState: ActiveTrackingState;
+  private hudPrefs: HudPrefs = { ...DEFAULT_HUD_PREFS };
   private readonly db: OffsetDB;
 
   constructor(options?: {
@@ -505,6 +596,33 @@ export class InMemoryStorageRepository implements StorageRepository {
 
   async saveTrackingState(state: ActiveTrackingState): Promise<void> {
     this.trackingState = structuredClone(state);
+  }
+
+  async getHudPrefs(): Promise<HudPrefs> {
+    return { ...this.hudPrefs };
+  }
+
+  async saveHudPrefs(prefs: HudPrefs): Promise<void> {
+    this.hudPrefs = { ...prefs };
+  }
+
+  async getDomainTotals(
+    domain: string,
+    nowMs = Date.now()
+  ): Promise<{ todayMs: number; weekMs: number }> {
+    const normalized = domain.toLowerCase().replace(/^www\./, '');
+    const todayKey = getLocalDateKey(nowMs);
+    const keys = getRecentDateKeys(7, nowMs);
+    const sessions = await this.getUsageSessionsByDateRange(keys);
+    let todayMs = 0;
+    let weekMs = 0;
+    for (const s of sessions) {
+      if (s.domain !== normalized) continue;
+      const dur = Math.max(0, s.activeDurationMs);
+      weekMs += dur;
+      if (s.dateKey === todayKey) todayMs += dur;
+    }
+    return { todayMs, weekMs };
   }
 
   async upsertUsageSession(session: UsageSession): Promise<void> {

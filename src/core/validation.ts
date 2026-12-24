@@ -58,6 +58,8 @@ export const WebsiteRuleSchema = z.object({
   interruptionStyle: InterruptionStyleSchema,
   enabled: z.boolean(),
   trackWhenAudible: z.boolean(),
+  balancedBouncer: z.boolean().optional(),
+  blockInFocus: z.boolean().optional(),
   createdAt: z.number().finite(),
   updatedAt: z.number().finite(),
 });
@@ -118,6 +120,8 @@ export const UserSettingsSchema = z.object({
   activeModeId: z.string().trim().min(1),
   manualModeOverrideUntil: z.number().finite().nullable(),
   focusAnchor: z.string().max(140).optional(),
+  focusSprintEndsAt: z.number().finite().nullable().optional(),
+  timerHudVisible: z.boolean().optional(),
   globalDistractionPoolEnabled: z.boolean().optional(),
   globalDistractionLimitSec: z.number().int().min(60).max(86400).optional(),
 });
@@ -224,6 +228,8 @@ export const WebsiteRuleInputSchema = z.object({
   interruptionStyle: InterruptionStyleSchema,
   enabled: z.boolean().default(true),
   trackWhenAudible: z.boolean().default(false),
+  balancedBouncer: z.boolean().optional(),
+  blockInFocus: z.boolean().optional(),
 });
 
 export type WebsiteRuleInput = z.input<typeof WebsiteRuleInputSchema>;
@@ -239,6 +245,8 @@ export const UserSettingsUpdateSchema = z.object({
   activeModeId: z.string().min(1).optional(),
   manualModeOverrideUntil: z.number().nullable().optional(),
   focusAnchor: z.string().max(140).optional(),
+  focusSprintEndsAt: z.number().finite().nullable().optional(),
+  timerHudVisible: z.boolean().optional(),
   globalDistractionPoolEnabled: z.boolean().optional(),
   globalDistractionLimitSec: z.number().int().min(60).max(86400).optional(),
 });

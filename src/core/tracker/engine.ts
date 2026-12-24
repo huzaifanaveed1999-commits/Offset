@@ -99,6 +99,7 @@ function getActiveMode(config: ConfigBundle) {
  */
 export class TrackerEngine {
   private readonly deps: TrackerDeps;
+  private readonly sessionPrecedingDomains = new Map<string, string>();
 
   constructor(deps: TrackerDeps) {
     this.deps = deps;
@@ -111,11 +112,20 @@ export class TrackerEngine {
   private async upsertSessionFromState(
     state: ActiveTrackingState,
     modeId: string,
-    endTime: number | null
+    endTime: number | null,
+    precedingDomain?: string
   ): Promise<void> {
     if (!state.sessionId || !state.domain || state.sessionStartedAt === null) {
       return;
     }
+    if (precedingDomain && precedingDomain !== state.domain) {
+      this.sessionPrecedingDomains.set(state.sessionId, precedingDomain);
+    }
+    const storedPreceding = this.sessionPrecedingDomains.get(state.sessionId);
+    const effectivePreceding =
+      storedPreceding && storedPreceding !== state.domain
+        ? storedPreceding
+        : undefined;
     const session: UsageSession = {
       id: state.sessionId,
       dateKey: getLocalDateKey(state.sessionStartedAt),
@@ -124,6 +134,7 @@ export class TrackerEngine {
       modeId,
       ruleId: state.ruleId,
       subActivity: deriveSubActivity(state),
+      ...(effectivePreceding ? { precedingDomain: effectivePreceding } : {}),
       startTime: state.sessionStartedAt,
       endTime,
       lastCheckpointAt: endTime ?? state.lastCheckpointAt ?? state.sessionStartedAt,
@@ -131,6 +142,9 @@ export class TrackerEngine {
       interruptionCount: state.snoozeCount + (state.activeInterruptionId ? 1 : 0),
     };
     await this.deps.storage.upsertUsageSession(session);
+    if (endTime !== null) {
+      this.sessionPrecedingDomains.delete(state.sessionId);
+    }
   }
 
   private async flushCurrentDelta(
@@ -187,15 +201,23 @@ export class TrackerEngine {
     const polarity =
       config.categories.find((c) => c.id === state.categoryId)?.polarity ??
       'neutral';
+    const activeMode = getActiveMode(config);
     if (
       rawDelta > 0 &&
+      activeMode.id !== 'free_time' &&
       config.settings.globalDistractionPoolEnabled !== false &&
       polarity === 'distracting' &&
       state.effectiveIntervalSec !== null
     ) {
       const todayKey = getLocalDateKey(effectiveNow);
-      const limitMs =
-        Math.max(60, config.settings.globalDistractionLimitSec ?? 1200) * 1000;
+      const limitMs = Math.max(
+        60_000,
+        Math.round(
+          Math.max(60, config.settings.globalDistractionLimitSec ?? 1200) *
+            1000 *
+            activeMode.globalIntervalMultiplier
+        )
+      );
       const ruleTimers = state.ruleTimers ?? {};
       const existing = ruleTimers[GLOBAL_POOL_KEY];
       if (!existing || existing.dateKey !== todayKey) {
@@ -345,6 +367,10 @@ export class TrackerEngine {
     categoryId: string,
     now: number
   ): number | null {
+    const activeMode = getActiveMode(config);
+    if (activeMode.id === 'free_time') {
+      return null;
+    }
     if (
       config.settings.globalDistractionPoolEnabled === false ||
       config.settings.globalDistractionLimitSec === undefined
@@ -356,7 +382,14 @@ export class TrackerEngine {
     if (polarity !== 'distracting') return null;
 
     const todayKey = getLocalDateKey(now);
-    const limitMs = Math.max(60, config.settings.globalDistractionLimitSec) * 1000;
+    const limitMs = Math.max(
+      60_000,
+      Math.round(
+        Math.max(60, config.settings.globalDistractionLimitSec) *
+          1000 *
+          activeMode.globalIntervalMultiplier
+      )
+    );
     const ruleTimers = state.ruleTimers ?? {};
     const existing = ruleTimers[GLOBAL_POOL_KEY];
     if (!existing || existing.dateKey !== todayKey) {
@@ -377,6 +410,20 @@ export class TrackerEngine {
     config: ConfigBundle,
     now: number
   ): Promise<ConfigBundle> {
+    if (
+      typeof config.settings.focusSprintEndsAt === 'number' &&
+      now >= config.settings.focusSprintEndsAt
+    ) {
+      const nextSettings = {
+        ...config.settings,
+        activeModeId: 'normal',
+        focusSprintEndsAt: null,
+        manualModeOverrideUntil: null,
+      };
+      await this.deps.storage.saveSettings(nextSettings);
+      return { ...config, settings: nextSettings };
+    }
+
     const scheduledModeId = resolveScheduledModeId(
       config.schedules,
       config.settings,
@@ -395,6 +442,25 @@ export class TrackerEngine {
       await this.deps.storage.saveSettings(nextSettings);
       return { ...config, settings: nextSettings };
     }
+
+    if (
+      scheduledModeId === null &&
+      config.schedules.some((s) => s.enabled) &&
+      config.settings.activeModeId !== 'normal' &&
+      config.settings.activeModeId !== 'free_time' &&
+      !config.settings.focusSprintEndsAt &&
+      (config.settings.manualModeOverrideUntil === null ||
+        config.settings.manualModeOverrideUntil <= now)
+    ) {
+      const nextSettings = {
+        ...config.settings,
+        activeModeId: 'normal',
+        manualModeOverrideUntil: null,
+      };
+      await this.deps.storage.saveSettings(nextSettings);
+      return { ...config, settings: nextSettings };
+    }
+
     return config;
   }
 
@@ -522,6 +588,15 @@ export class TrackerEngine {
       return;
     }
 
+    const prevDomain = state.domain ?? state.lastProductiveTab?.domain;
+    const prevSessionPreceding = state.sessionId
+      ? this.sessionPrecedingDomains.get(state.sessionId)
+      : undefined;
+    const isFocusHardBlocked =
+      getActiveMode(config).id === 'focus' &&
+      Boolean(resolved.rule?.blockInFocus) &&
+      resolved.suppressedByException === null;
+
     const resolvedPolarity =
       config.categories.find((c) => c.id === resolved.categoryId)?.polarity ??
       'neutral';
@@ -571,7 +646,12 @@ export class TrackerEngine {
         await this.upsertSessionFromState(state, config.settings.activeModeId, null);
       }
 
-      if (resolved.shouldInterrupt && resolved.effectiveIntervalSec !== null) {
+      if (isFocusHardBlocked) {
+        if (state.activeInterruptionId === null) {
+          state.nextInterruptAt = now + 200;
+          await this.deps.alarms.scheduleInterrupt(state.nextInterruptAt);
+        }
+      } else if (resolved.shouldInterrupt && resolved.effectiveIntervalSec !== null) {
         if (state.activeInterruptionId === null) {
           if (sleepDetected || state.nextInterruptAt === null) {
             const remainingMs = Math.max(
@@ -601,6 +681,13 @@ export class TrackerEngine {
     }
     await this.clearOpenInterruption(state);
 
+    const precedingDomain =
+      prevDomain && prevDomain !== parsed.hostname
+        ? prevDomain
+        : prevSessionPreceding && prevSessionPreceding !== parsed.hostname
+          ? prevSessionPreceding
+          : undefined;
+
     const restored = this.restoreRuleTimer(state, parsed.hostname, nextRuleId, now);
 
     state.status = 'tracking';
@@ -623,7 +710,10 @@ export class TrackerEngine {
       ? resolved.effectiveIntervalSec
       : null;
 
-    if (resolved.shouldInterrupt && resolved.effectiveIntervalSec !== null) {
+    if (isFocusHardBlocked) {
+      state.nextInterruptAt = now + 200;
+      await this.deps.alarms.scheduleInterrupt(state.nextInterruptAt);
+    } else if (resolved.shouldInterrupt && resolved.effectiveIntervalSec !== null) {
       const intervalMs = resolved.effectiveIntervalSec * 1000;
       const LEAVE_COOLDOWN_MS = 3 * 60 * 1000;
       const reopenedTooSoon =
@@ -661,7 +751,12 @@ export class TrackerEngine {
       await this.deps.alarms.clearInterrupt();
     }
 
-    await this.upsertSessionFromState(state, config.settings.activeModeId, null);
+    await this.upsertSessionFromState(
+      state,
+      config.settings.activeModeId,
+      null,
+      precedingDomain
+    );
     await this.deps.storage.saveTrackingState(state);
   }
 
@@ -765,10 +860,11 @@ export class TrackerEngine {
   async onInterruptAlarm(): Promise<void> {
     await this.deps.storage.ensureInitialized();
     const now = this.deps.clock.now();
-    const [config, state] = await Promise.all([
+    const [loadedConfig, state] = await Promise.all([
       this.deps.storage.getConfig(),
       this.deps.storage.getTrackingState(),
     ]);
+    const config = await this.applyScheduledModeIfNeeded(loadedConfig, now);
 
     if (
       state.status !== 'tracking' ||
@@ -830,10 +926,18 @@ export class TrackerEngine {
       now,
     });
 
+    const activeMode = getActiveMode(config);
+    const isFocusHardBlocked = Boolean(
+      resolved &&
+        activeMode.id === 'focus' &&
+        resolved.rule?.blockInFocus &&
+        resolved.suppressedByException === null
+    );
+
     if (
       !resolved ||
-      !resolved.shouldInterrupt ||
-      resolved.effectiveIntervalSec === null
+      (!isFocusHardBlocked &&
+        (!resolved.shouldInterrupt || resolved.effectiveIntervalSec === null))
     ) {
       state.nextInterruptAt = null;
       await this.deps.alarms.clearInterrupt();
@@ -841,20 +945,21 @@ export class TrackerEngine {
       return;
     }
 
+    const limitMs = (resolved.effectiveIntervalSec ?? 60) * 1000;
+
     if (sleepDetected) {
       state.sessionId = makeId(this.deps.idGenerator);
       state.sessionStartedAt = now;
       state.lastCheckpointAt = now;
       state.accumulatedMs = 0;
       state.snoozeCount = 0;
-      state.nextInterruptAt = now + resolved.effectiveIntervalSec * 1000;
+      state.nextInterruptAt = isFocusHardBlocked ? now + 200 : now + limitMs;
       await this.upsertSessionFromState(state, config.settings.activeModeId, null);
       await this.deps.alarms.scheduleInterrupt(state.nextInterruptAt);
       await this.deps.storage.saveTrackingState(state);
       return;
     }
 
-    const limitMs = resolved.effectiveIntervalSec * 1000;
     const todayKey = getLocalDateKey(now);
     const poolEntry = state.ruleTimers?.[GLOBAL_POOL_KEY];
     const resolvedPolarity =
@@ -872,19 +977,26 @@ export class TrackerEngine {
     const dueByDuration =
       state.snoozeCount === 0 && state.accumulatedMs >= limitMs;
 
-    if (!dueByTimestamp && !dueByDuration && !dueByGlobalPool) {
-      const rescheduleAt = state.nextInterruptAt ?? now + (limitMs - state.accumulatedMs);
+    if (
+      !isFocusHardBlocked &&
+      !dueByTimestamp &&
+      !dueByDuration &&
+      !dueByGlobalPool
+    ) {
+      const rescheduleAt =
+        state.nextInterruptAt ?? now + (limitMs - state.accumulatedMs);
       await this.deps.alarms.scheduleInterrupt(rescheduleAt);
       await this.deps.storage.saveTrackingState(state);
       return;
     }
 
-    const stage = this.computeOverlayStage(
-      resolved.effectiveStyle,
-      state.snoozeCount,
-      resolved.effectiveMaxSnoozes
-    );
-    const activeMode = getActiveMode(config);
+    const stage: OverlayStage | 'notification' = isFocusHardBlocked
+      ? 'focus_block'
+      : this.computeOverlayStage(
+          resolved.effectiveStyle,
+          state.snoozeCount,
+          resolved.effectiveMaxSnoozes
+        );
     const interruptionId = makeId(this.deps.idGenerator);
 
     state.activeInterruptionId = interruptionId;
@@ -917,6 +1029,8 @@ export class TrackerEngine {
       focusAnchor: config.settings.focusAnchor?.trim() || undefined,
       returnTab,
       triggeredByGlobalPool: dueByGlobalPool,
+      focusSprintEndsAt: config.settings.focusSprintEndsAt ?? null,
+      previousIntentTag: state.lastIntentTag,
     };
 
     if (stage === 'notification') {
@@ -1054,7 +1168,8 @@ export class TrackerEngine {
       this.saveCurrentRuleTimer(state, now, {
         accumulatedMs: state.accumulatedMs,
         nextThresholdMs: state.accumulatedMs + nextIntervalMs,
-        snoozeCount: 0,
+        snoozeCount: state.snoozeCount,
+        leftAt: now,
       });
       const pool = state.ruleTimers?.[GLOBAL_POOL_KEY];
       if (
@@ -1077,6 +1192,9 @@ export class TrackerEngine {
     }
 
     if (req.action === 'continue') {
+      if (req.intentTag) {
+        state.lastIntentTag = req.intentTag;
+      }
       const snoozeSec =
         req.customDurationSec ??
         resolved?.effectiveSnoozeDurationSec ??
@@ -1234,9 +1352,43 @@ export class TrackerEngine {
     await this.deps.storage.saveSettings({
       ...config.settings,
       activeModeId: modeId,
+      focusSprintEndsAt: null,
       manualModeOverrideUntil: hasEnabledSchedules
         ? this.deps.clock.now() + 60 * 60 * 1000
         : null,
+    });
+    await this.onRulesUpdated();
+  }
+
+  async startFocusSprint(
+    durationMs: number,
+    anchor?: string
+  ): Promise<{ endsAt: number }> {
+    await this.deps.storage.ensureInitialized();
+    const config = await this.deps.storage.getConfig();
+    const now = this.deps.clock.now();
+    const endsAt = now + Math.max(60_000, durationMs);
+    await this.deps.storage.saveSettings({
+      ...config.settings,
+      activeModeId: 'focus',
+      focusSprintEndsAt: endsAt,
+      manualModeOverrideUntil: endsAt,
+      ...(anchor !== undefined
+        ? { focusAnchor: anchor.trim().slice(0, 140) }
+        : {}),
+    });
+    await this.onRulesUpdated();
+    return { endsAt };
+  }
+
+  async endFocusSprint(): Promise<void> {
+    await this.deps.storage.ensureInitialized();
+    const config = await this.deps.storage.getConfig();
+    await this.deps.storage.saveSettings({
+      ...config.settings,
+      activeModeId: 'normal',
+      focusSprintEndsAt: null,
+      manualModeOverrideUntil: null,
     });
     await this.onRulesUpdated();
   }
@@ -1332,7 +1484,21 @@ export class TrackerEngine {
         ? resolved.effectiveIntervalSec
         : null;
 
-      if (resolved.shouldInterrupt && resolved.effectiveIntervalSec !== null) {
+      const isFocusHardBlocked =
+        getActiveMode(config).id === 'focus' &&
+        Boolean(resolved.rule?.blockInFocus) &&
+        resolved.suppressedByException === null;
+
+      if (!isFocusHardBlocked && state.activeInterruptionStage === 'focus_block') {
+        await this.clearOpenInterruption(state);
+      }
+
+      if (isFocusHardBlocked) {
+        if (state.activeInterruptionId === null) {
+          state.nextInterruptAt = now + 200;
+          await this.deps.alarms.scheduleInterrupt(state.nextInterruptAt);
+        }
+      } else if (resolved.shouldInterrupt && resolved.effectiveIntervalSec !== null) {
         if (
           state.snoozeCount > 0 &&
           state.nextInterruptAt !== null &&
@@ -1364,9 +1530,10 @@ export class TrackerEngine {
   async getLiveState(): Promise<LiveStateResponse> {
     await this.deps.storage.ensureInitialized();
     const now = this.deps.clock.now();
-    const [config, state] = await Promise.all([
+    const [config, state, hudPrefs] = await Promise.all([
       this.deps.storage.getConfig(),
       this.deps.storage.getTrackingState(),
+      this.deps.storage.getHudPrefs(),
     ]);
 
     const activeMode = getActiveMode(config);
@@ -1418,6 +1585,7 @@ export class TrackerEngine {
       categories: config.categories,
       modes: config.modes,
       todayStats,
+      hudPrefs,
     };
   }
 }

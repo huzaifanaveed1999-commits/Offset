@@ -194,8 +194,10 @@ export function resolveEffectiveRule(
     params.now
   );
 
+  const isFreeTime = activeMode.id === 'free_time';
+
   if (!matchedRule) {
-    if (params.settings.trackUnlistedSites) {
+    if (params.settings.trackUnlistedSites && !isFreeTime) {
       const fallbackInterval = Math.max(
         5,
         Math.round(
@@ -250,12 +252,12 @@ export function resolveEffectiveRule(
 
   return {
     rule: matchedRule,
-    effectiveIntervalSec,
+    effectiveIntervalSec: isFreeTime ? null : effectiveIntervalSec,
     effectiveSnoozeDurationSec: matchedRule.snoozeDurationSec,
     effectiveMaxSnoozes: matchedRule.maxSnoozes,
     effectiveStyle,
     categoryId: matchedRule.categoryId,
-    shouldInterrupt: overrideEnabled && activeException === null,
+    shouldInterrupt: !isFreeTime && overrideEnabled && activeException === null,
     suppressedByException: activeException,
     matchedPattern: matchedRule.urlPattern ?? null,
     isUnlistedFallback: false,

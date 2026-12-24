@@ -1,7 +1,16 @@
 import { defineBackground } from 'wxt/utils/define-background';
+import {
+  normalizeDomainInput,
+  parseTrackableUrl,
+  resolveEffectiveRule,
+} from '@/core/rules/matcher';
 import { ChromeStorageRepository } from '@/core/storage/repository';
 import { TrackerEngine } from '@/core/tracker/engine';
-import type { ShowInterruptionPayload } from '@/core/types';
+import type {
+  HudPrefs,
+  ShowInterruptionPayload,
+  SiteTimerState,
+} from '@/core/types';
 import { getLocalDateKey } from '@/core/utils/time';
 import type { BackgroundRequest, ContentMessage } from '@/messaging/protocol';
 
@@ -19,6 +28,7 @@ interface ActiveVoiceSession {
 
 export default defineBackground(() => {
   const storage = new ChromeStorageRepository();
+  const bouncerSnoozedUntilByDomain = new Map<string, number>();
 
   // Serialize all state-mutating lifecycle events so rapid tab/navigation events
   // cannot race on chrome.storage.session.
@@ -170,6 +180,93 @@ export default defineBackground(() => {
     }
   }
 
+  async function buildSiteTimerState(
+    rawUrl: string | undefined
+  ): Promise<SiteTimerState | null> {
+    const parsed = parseTrackableUrl(rawUrl);
+    if (!parsed) return null;
+    const now = Date.now();
+    const [config, state, hudPrefs, totals] = await Promise.all([
+      storage.getConfig(),
+      storage.getTrackingState(),
+      storage.getHudPrefs(),
+      storage.getDomainTotals(parsed.hostname, now),
+    ]);
+
+    const liveMs =
+      state.status === 'tracking' &&
+      state.domain === parsed.hostname &&
+      state.lastCheckpointAt !== null
+        ? Math.max(0, Math.min(3_600_000, now - state.lastCheckpointAt))
+        : 0;
+
+    const todayMs = totals.todayMs + liveMs;
+    const weekMs = totals.weekMs + liveMs;
+
+    const resolved = resolveEffectiveRule({
+      url: parsed.fullUrl,
+      rules: config.rules,
+      modes: config.modes,
+      overrides: config.modeOverrides,
+      exceptions: config.tempExceptions,
+      settings: config.settings,
+      now,
+    });
+
+    const activeMode =
+      config.modes.find((m) => m.id === config.settings.activeModeId) ??
+      config.modes.find((m) => m.isDefault);
+    const activeModeId = activeMode?.id ?? config.settings.activeModeId;
+    const activeModeName = activeMode?.name ?? activeModeId;
+
+    const rawSnoozed = bouncerSnoozedUntilByDomain.get(parsed.hostname) ?? null;
+    const bouncerSnoozedUntil =
+      rawSnoozed !== null && rawSnoozed > now ? rawSnoozed : null;
+    if (rawSnoozed !== null && rawSnoozed <= now) {
+      bouncerSnoozedUntilByDomain.delete(parsed.hostname);
+    }
+
+    const showBouncer =
+      activeModeId === 'normal' &&
+      Boolean(resolved?.rule?.balancedBouncer) &&
+      resolved?.suppressedByException === null &&
+      bouncerSnoozedUntil === null;
+
+    const returnTab =
+      state.lastProductiveTab &&
+      state.lastProductiveTab.domain !== parsed.hostname
+        ? {
+            tabId: state.lastProductiveTab.tabId,
+            domain: state.lastProductiveTab.domain,
+            title: state.lastProductiveTab.title,
+          }
+        : null;
+
+    return {
+      domain: parsed.hostname,
+      todayMs,
+      weekMs,
+      isTracking:
+        state.status === 'tracking' && state.domain === parsed.hostname,
+      activeModeId,
+      activeModeName,
+      focusSprintEndsAt: config.settings.focusSprintEndsAt ?? null,
+      showBouncer,
+      bouncerSnoozedUntil,
+      returnTab,
+      hudPrefs,
+    };
+  }
+
+  async function broadcastTimerStateToActiveTab(): Promise<void> {
+    const activeTab = await getActiveFocusedTab();
+    if (!activeTab?.url) return;
+    const payload = await buildSiteTimerState(activeTab.url);
+    if (!payload) return;
+    const msg: ContentMessage = { type: 'TIMER_STATE_SYNC', payload };
+    await chrome.tabs.sendMessage(activeTab.tabId, msg).catch(() => undefined);
+  }
+
   let shortInterruptTimer: ReturnType<typeof setTimeout> | null = null;
 
   const engine = new TrackerEngine({
@@ -294,6 +391,7 @@ export default defineBackground(() => {
         title: tab.title,
         focused: true,
       });
+      await broadcastTimerStateToActiveTab();
     });
   });
 
@@ -461,6 +559,7 @@ export default defineBackground(() => {
     'JUMP_TO_PRODUCTIVE_TAB',
     'RULES_UPDATED',
     'SET_FOCUS_ANCHOR',
+    'START_FOCUS_SPRINT',
   ]);
 
   chrome.runtime.onMessage.addListener(
@@ -512,6 +611,7 @@ export default defineBackground(() => {
           }
           case 'SET_ACTIVE_MODE':
             await engine.setActiveMode(message.modeId);
+            await broadcastTimerStateToActiveTab();
             return { ok: true as const };
           case 'PAUSE_MONITORING':
             return engine.pauseMonitoring(message.durationMs);
@@ -547,7 +647,68 @@ export default defineBackground(() => {
           }
           case 'RULES_UPDATED':
             await engine.onRulesUpdated();
+            await broadcastTimerStateToActiveTab();
             return { ok: true as const };
+          case 'START_FOCUS_SPRINT': {
+            const res = await engine.startFocusSprint(
+              message.durationMs,
+              message.anchor
+            );
+            await broadcastTimerStateToActiveTab();
+            return { ok: true as const, endsAt: res.endsAt };
+          }
+          case 'END_FOCUS_SPRINT': {
+            const beforeState = await storage.getTrackingState();
+            const openId = beforeState.activeInterruptionId;
+            const senderTabId = sender.tab?.id;
+            await engine.endFocusSprint();
+            if (openId && senderTabId !== undefined) {
+              await closeInterruptionInTab(senderTabId, openId);
+            }
+            await broadcastTimerStateToActiveTab();
+            return { ok: true as const };
+          }
+          case 'GET_SITE_TIMER': {
+            let targetUrl: string | undefined = sender.tab?.url;
+            if (!targetUrl) {
+              const activeTab = await getActiveFocusedTab();
+              targetUrl = activeTab?.url;
+            }
+            if (!targetUrl && message.domain) {
+              const norm = normalizeDomainInput(message.domain);
+              if (norm) targetUrl = `https://${norm}/`;
+            }
+            return buildSiteTimerState(targetUrl);
+          }
+          case 'SET_HUD_PREFS': {
+            const current = await storage.getHudPrefs();
+            const next: HudPrefs = {
+              hidden:
+                typeof message.prefs.hidden === 'boolean'
+                  ? message.prefs.hidden
+                  : current.hidden,
+              x:
+                message.prefs.x === null || typeof message.prefs.x === 'number'
+                  ? message.prefs.x
+                  : current.x,
+              y:
+                message.prefs.y === null || typeof message.prefs.y === 'number'
+                  ? message.prefs.y
+                  : current.y,
+            };
+            await storage.saveHudPrefs(next);
+            await broadcastTimerStateToActiveTab();
+            return { ok: true as const, prefs: next };
+          }
+          case 'SNOOZE_BOUNCER': {
+            const normDomain = normalizeDomainInput(message.domain);
+            const until = Date.now() + Math.max(1000, message.durationMs);
+            if (normDomain) {
+              bouncerSnoozedUntilByDomain.set(normDomain, until);
+            }
+            await broadcastTimerStateToActiveTab();
+            return { ok: true as const, until };
+          }
           case 'SET_FOCUS_ANCHOR': {
             const cfg = await storage.getConfig();
             const anchor = message.anchor.trim().slice(0, 140);
