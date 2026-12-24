@@ -167,8 +167,8 @@ export function FloatingTimerHud({
     const clamped = clampPosition(
       timerState.hudPrefs.x as number,
       timerState.hudPrefs.y as number,
-      rect?.width ?? 210,
-      rect?.height ?? 34,
+      rect?.width ?? 420,
+      rect?.height ?? 68,
       viewport.width,
       viewport.height
     );
@@ -280,8 +280,8 @@ export function FloatingTimerHud({
         onPointerCancel={finishDrag}
       >
         <svg
-          width="8"
-          height="12"
+          width="16"
+          height="24"
           viewBox="0 0 8 12"
           fill="currentColor"
           aria-hidden="true"
@@ -321,8 +321,8 @@ export function FloatingTimerHud({
         )}
         <svg
           className={`offset-hud-chevron${showWeekly ? ' offset-hud-chevron--open' : ''}`}
-          width="9"
-          height="9"
+          width="16"
+          height="16"
           viewBox="0 0 12 12"
           fill="none"
           stroke="currentColor"
@@ -343,8 +343,8 @@ export function FloatingTimerHud({
         onClick={() => onUpdatePrefs({ hidden: true })}
       >
         <svg
-          width="12"
-          height="12"
+          width="22"
+          height="22"
           viewBox="0 0 24 24"
           fill="none"
           stroke="currentColor"
